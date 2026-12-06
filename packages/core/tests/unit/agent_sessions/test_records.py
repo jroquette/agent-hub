@@ -8,6 +8,7 @@ from agent_hub.core.agent_sessions.records import (
     AUDIT_RECORD_KINDS,
     DRIVER_RECORD_KINDS,
     Attachment,
+    CloseBody,
     DeltaFrame,
     LogRecord,
     PermissionDecisionBody,
@@ -75,4 +76,12 @@ def test_serialises_screenshot_attachments_when_given() -> None:
     assert body.as_body() == {
         "text": "What is on this screen?",
         "attachments": [{"kind": "screenshot", "media_type": "image/png", "bytes": 1234}],
+    }
+
+
+def test_close_body_drops_before_when_none() -> None:
+    assert CloseBody(reason="server_stopped").as_body() == {"reason": "server_stopped"}
+    assert CloseBody(reason="server_stopped", before="busy").as_body() == {
+        "reason": "server_stopped",
+        "before": "busy",
     }
