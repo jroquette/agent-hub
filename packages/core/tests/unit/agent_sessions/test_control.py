@@ -1299,6 +1299,47 @@ async def test_late_click_never_answers_another_request_when_its_request_closed(
     assert len(_decisions_of(rig)[SUBAGENT.request_id]) == 1
 
 
+# The idle clock spares a session waiting for the owner (AC-9, AC-10): it starts from the answer.
+
+
+async def test_waiting_session_never_idles_out_when_subagent_request_open(
+    make_rig: MakeRig,
+) -> None:
+    rig = await _open_after_turn_end(make_rig, limits=SessionLimits(idle_seconds=2))
+    session_id = rig.created[0].id
+
+    await rig.control.sweep(rig.clock.advance(3))
+    waiting = await rig.control.snapshot(session_id)
+    await rig.control.answer(session_id, SUBAGENT.request_id, PermissionDecision(decision="allow"))
+    await rig.control.sweep(rig.clock.advance(1))
+    kept = await rig.control.snapshot(session_id)
+    await rig.control.sweep(rig.clock.advance(1))
+    ended = await rig.until_status(session_id, "ended")
+
+    assert waiting.status == AgentSessionStatus.WAITING_PERMISSION
+    assert waiting.ended_at is None
+    assert kept.status == AgentSessionStatus.IDLE
+    assert kept.ended_at is None
+    assert ended.end_reason == EndReason.IDLE_TIMEOUT
+
+
+async def test_idle_session_still_closes_when_nothing_open(make_rig: MakeRig) -> None:
+    rig = make_rig(replies=REQUEST_REPLIES, limits=SessionLimits(idle_seconds=2))
+    created = await rig.create(OWN_ASK)
+    await rig.until_status(created.id, "waiting_permission")
+    await rig.control.answer(created.id, SUBAGENT.request_id, PermissionDecision(decision="allow"))
+    await rig.until_status(created.id, "idle")
+
+    await rig.control.sweep(rig.clock.advance(1))
+    still = await rig.control.snapshot(created.id)
+    await rig.control.sweep(rig.clock.advance(1))
+    ended = await rig.until_status(created.id, "ended")
+
+    assert still.open_permission is None
+    assert still.ended_at is None
+    assert ended.end_reason == EndReason.IDLE_TIMEOUT
+
+
 async def test_ends_idle_timeout_when_idle_past_limit(make_rig: MakeRig) -> None:
     rig = make_rig(limits=SessionLimits(idle_seconds=2))
     created = await rig.create("Say hello.")
