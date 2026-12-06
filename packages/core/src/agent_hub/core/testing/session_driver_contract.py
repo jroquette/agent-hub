@@ -37,7 +37,7 @@ from agent_hub.core.agent_sessions.driver import (
     ToolResult,
     TurnResult,
 )
-from agent_hub.core.agent_sessions.errors import SessionTerminalError
+from agent_hub.core.agent_sessions.errors import PermissionAnsweredError, SessionTerminalError
 from agent_hub.core.sessions.session import TokenUsage
 from agent_hub.core.testing.builders import a_png_bytes
 from agent_hub.core.testing.session_driver_fakes import BackgroundRequest, Hold, Turn
@@ -294,6 +294,24 @@ class SessionDriverContract:
             isinstance(follow_up, ToolResult) and not follow_up.is_error,
             f"the answer reaches the subagent and its tool runs, got {follow_up}",
         )
+
+    async def test_denies_open_request_when_interrupted_between_turns(
+        self, session_driver: SessionDriver, scenario: ContractScenario
+    ) -> None:
+        async with _session(session_driver, scenario) as (handle, pump):
+            await session_driver.send(handle, scenario.subagent)
+            turn = await pump.turn()
+            requests = [event for event in turn if isinstance(event, PermissionRequest)]
+            await session_driver.interrupt(handle)
+            refused = 0
+            for request in requests:
+                try:
+                    await session_driver.answer_permission(handle, request.request_id, Allow())
+                except PermissionAnsweredError:
+                    refused += 1
+
+        _check(len(requests) == 1, f"the subagent asks before the result, got {_kinds(turn)}")
+        _check(refused == 1, "the interrupt denied the request left open after the turn")
 
     async def test_ends_turn_aborted_when_interrupted(
         self, session_driver: SessionDriver, scenario: ContractScenario

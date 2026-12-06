@@ -9,7 +9,7 @@ without parking the turn, so the turn can end before its answer, and its ``then`
 once it is answered (after the running turn, if one runs); a scripted
 ``PermissionClosed`` drops its request, so a later answer raises. A ``Hold`` parks the turn until
 ``release``. ``interrupt`` denies what is
-parked and ends the turn with ``ABORTED_TERMINAL_REASON``; ``close`` and ``fail_with`` end the
+open and ends the turn with ``ABORTED_TERMINAL_REASON``; ``close`` and ``fail_with`` end the
 process (``Exited``). Every command is logged in ``calls``; every answer in ``answers``.
 """
 
@@ -178,12 +178,13 @@ class InMemorySessionDriver:
         live.inbox.put_nowait(text)
 
     async def interrupt(self, handle: DriverHandle) -> None:
-        """Deny what is parked and end the running turn; nothing between turns."""
+        """Deny what is parked (a request left open after its turn included) and end the
+        running turn; between turns only the denial."""
         live = self._open(handle, "interrupt")
+        live.deny_pending(INTERRUPTED)
         if not live.in_turn:
             return
         live.interrupted = True
-        live.deny_pending(INTERRUPTED)
         live.wake.set()
 
     async def stop_task(self, handle: DriverHandle, task_id: str) -> None:
