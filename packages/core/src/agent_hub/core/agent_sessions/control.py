@@ -86,11 +86,15 @@ from agent_hub.core.agent_sessions.driver import (
     Exited,
     InitEvent,
     PastSession,
+    PermissionClosed,
     PermissionRequest,
     SessionDriver,
     StartSpec,
     TaskEvent,
+    TextBlock,
     TextDelta,
+    Thinking,
+    Todos,
     ToolAccess,
     ToolCall,
     ToolResult,
@@ -1538,10 +1542,22 @@ class AgentSessionControl:
                 await self._on_init(live, event)
             case PermissionRequest():
                 await self._on_permission(live, event)
+            case PermissionClosed():
+                pass  # never a record of its own (P5); AGH-906 task 4 closes the request
             case TurnResult():
                 await self._on_result(live, event)
             case Exited(code=code):
                 await self._on_exit(live, code)
+            case _:
+                await self._record_event(live, event)
+
+    async def _record_event(
+        self,
+        live: LiveSession,
+        event: TextBlock | Thinking | ToolCall | ToolResult | Todos | TaskEvent | DriverError,
+    ) -> None:
+        """Log an event that is only a record of its own kind."""
+        match event:
             case ToolCall():
                 await self._emit(live, "tool.call", await _tool_call_record(event), by="driver")
             case DriverError():
