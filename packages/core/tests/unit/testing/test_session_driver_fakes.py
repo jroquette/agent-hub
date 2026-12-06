@@ -12,6 +12,7 @@ from agent_hub.core.agent_sessions.driver import (
     Exited,
     InitEvent,
     PastSession,
+    PermissionClosed,
     StartSpec,
     TextBlock,
     TextDelta,
@@ -26,6 +27,8 @@ from agent_hub.core.testing.builders import a_png_bytes
 from agent_hub.core.testing.read_model_builders import a_permission_request
 from agent_hub.core.testing.session_driver_fakes import (
     DEFAULT_RESULT,
+    BackgroundRequest,
+    DriverCall,
     Hold,
     InMemorySessionDriver,
 )
@@ -131,6 +134,35 @@ async def test_refuses_answer_when_unknown_or_given_twice() -> None:
 
     assert driver.answers == {request.request_id: Allow()}
     assert (await _until_result(events))[-1] == DEFAULT_RESULT
+
+
+async def test_ends_turn_when_background_request_open() -> None:
+    request = a_permission_request(request_id="req-agent")
+    driver = InMemorySessionDriver(replies={"ask": (BackgroundRequest(request),)})
+    handle = await driver.start(SPEC)
+    await driver.send(handle, "ask")
+
+    seen = await _until_result(driver.events(handle))
+    await driver.answer_permission(handle, "req-agent", Allow())
+
+    assert seen[1:] == [request, DEFAULT_RESULT]
+    assert driver.answers == {"req-agent": Allow()}
+    assert driver.calls[-1] == DriverCall("answer_permission", handle, ("req-agent", Allow()))
+
+
+async def test_plays_permission_closed_when_scripted() -> None:
+    request = a_permission_request(request_id="req-agent")
+    closed = PermissionClosed(request_id="req-agent")
+    driver = InMemorySessionDriver(replies={"ask": (BackgroundRequest(request), closed)})
+    handle = await driver.start(SPEC)
+    await driver.send(handle, "ask")
+
+    seen = await _until_result(driver.events(handle))
+
+    assert seen[1:] == [request, closed, DEFAULT_RESULT]
+    with pytest.raises(PermissionAnsweredError):
+        await driver.answer_permission(handle, "req-agent", Allow())
+    assert driver.answers == {}
 
 
 async def test_logs_every_command_when_called() -> None:
