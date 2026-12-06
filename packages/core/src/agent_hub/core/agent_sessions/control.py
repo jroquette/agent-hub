@@ -126,6 +126,8 @@ from agent_hub.core.agent_sessions.permission_policy import (
 )
 from agent_hub.core.agent_sessions.records import (
     Attachment,
+    Before,
+    CloseBody,
     LogRecord,
     LogRecordPage,
     LogTruncatedBody,
@@ -286,6 +288,15 @@ async def _tool_call_record(call: ToolCall) -> dict[str, JsonValue]:
     if _diff_input_bytes(call) > OFF_LOOP_BYTES:
         return await asyncio.to_thread(_tool_call_body, call)
     return _tool_call_body(call)
+
+
+def _before(live: LiveSession) -> Before:
+    """What a live session is doing, read before its end pops the requests."""
+    if live.requests:
+        return "waiting"
+    if live.state.turns > 0 or live.tasks:
+        return "busy"
+    return "idle"
 
 
 async def _bounded(step: Awaitable[None], seconds: float) -> None:
@@ -1117,7 +1128,10 @@ class AgentSessionControl:
         after this."""
         self._stopping = True
         lives = list(self._live.values())
-        ends = [self._ending(live, EndReason.SERVER_STOPPED, by="server") for live in lives]
+        ends = [
+            self._ending(live, EndReason.SERVER_STOPPED, by="server", before=_before(live))
+            for live in lives
+        ]
         await asyncio.gather(*ends, return_exceptions=True)
         pumps = set(self._pumps)
         if pumps:
@@ -1464,15 +1478,30 @@ class AgentSessionControl:
     # Ending
 
     def _ending(
-        self, live: LiveSession, reason: EndReason, *, by: RecordBy, full: Full | None = None
+        self,
+        live: LiveSession,
+        reason: EndReason,
+        *,
+        by: RecordBy,
+        full: Full | None = None,
+        before: Before | None = None,
     ) -> asyncio.Task[None]:
-        """The task that ends the session (the first reason wins)."""
+        """The task that ends the session (the first reason wins); ``before`` goes to the
+        ``close`` record."""
         if live.end_task is None:
-            live.end_task = asyncio.create_task(self._end(live, reason, by=by, full=full))
+            live.end_task = asyncio.create_task(
+                self._end(live, reason, by=by, full=full, before=before)
+            )
         return live.end_task
 
     async def _end(
-        self, live: LiveSession, reason: EndReason, *, by: RecordBy, full: Full | None
+        self,
+        live: LiveSession,
+        reason: EndReason,
+        *,
+        by: RecordBy,
+        full: Full | None,
+        before: Before | None = None,
     ) -> None:
         live.ended = True
         self._live.pop(live.id, None)
@@ -1491,7 +1520,8 @@ class AgentSessionControl:
                 await self._emit(live, "interrupt", {}, by="server")
                 await _bounded(self._driver.interrupt(live.handle), INTERRUPT_SECONDS)
             if not exited:
-                await self._emit(live, "close", {"reason": reason.value}, by=by)
+                close = CloseBody(reason=reason.value, before=before).as_body()
+                await self._emit(live, "close", close, by=by)
             await self._sync(live, await self._title_fields(live))
         finally:
             # A store that fails while the session ends never keeps the CLI running.
