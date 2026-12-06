@@ -80,8 +80,9 @@ gate, and only then opens one hub PR with the approved changes.
    footer through the session's GitHub tools and read it back.
 3. Each group is the owner's to decide, never yourself: show him the `message` of the last `"event": "gate"` line
    of `.agent-runs/workflows/<run>/records.jsonl` (the group and its proposed action) as an `AskUserQuestion` (a
-   card in hub web, a picker in a terminal), not as chat text, then tell him to answer with
-   `./hub workflow respond <run> --choice apply|drop|keep --text "<note>"`. An external note (provenance not `agent`,
+   card in hub web, a picker in a terminal), not as chat text, that offers apply, drop or keep with an optional
+   note, then pass on his answer with
+   `./hub workflow respond <run> --choice apply|drop|keep --text "<note>"` (never pick for him). An external note (provenance not `agent`,
    `agent-from-code` or `human`) is always its own decision. Nothing lands until he merges the hub PR the run opens.
 
 If `./hub workflow list` has no `inbox` workflow (an older platform pin), say so and review `brain/_inbox/` by hand
