@@ -6,8 +6,9 @@ sees to ``STUB_CLAUDE_RECORD``. It answers ``-v``/``--version`` and ``--help``, 
 ``--cloud`` forms, and in ``--input-format stream-json`` mode plays one scripted turn per user
 message: ``system/init``, partial text deltas (with ``--include-partial-messages``), assistant
 blocks, ``can_use_tool`` control requests (with ``--permission-prompt-tool stdio``) and a
-``result``. It answers ``initialize``, ``interrupt``, ``set_permission_mode``, ``set_model`` and
-``apply_flag_settings``.
+``result``; a background subagent's request (``ResultWhileParkedStep``) stays parked past its
+turn's result and still runs its tool when answered. It answers ``initialize``, ``interrupt``,
+``set_permission_mode``, ``set_model`` and ``apply_flag_settings``.
 
 It never reaches the network and holds no real output: the shapes are synthetic rewrites of what
 the Wave 0 spike observed from the local CLI.
@@ -33,6 +34,7 @@ from agent_hub.claude_sessions.testing.scenarios import (
     DeltaStep,
     HoldStep,
     ResultStep,
+    ResultWhileParkedStep,
     Scenario,
     Step,
     StubRecord,
@@ -142,6 +144,8 @@ class StubSession:
     mode: str = NO_MODE
     model: str = ""
     turn: _Turn | None = None
+    # Background requests (id: tool) a turn did not wait on; they outlive their turn.
+    parked: dict[str, ToolStep] = field(default_factory=dict)
     queued: list[str] = field(default_factory=list)
     turns_played: int = 0
     requests: int = 0
@@ -206,6 +210,10 @@ class StubSession:
                 self._emit(self._assistant([{"type": "text", "text": text}]))
             case ToolStep():
                 self._tool(turn, step)
+            case ResultWhileParkedStep(tool=tool):
+                request_id = self._ask(tool)
+                if request_id is not None:
+                    self.parked[request_id] = tool
             case HoldStep():
                 turn.parked_on = "hold"
             case ResultStep():
@@ -214,14 +222,20 @@ class StubSession:
                 pass
 
     def _tool(self, turn: _Turn, step: ToolStep) -> None:
+        request_id = self._ask(step)
+        if request_id is not None:
+            turn.parked_on, turn.tool = request_id, step
+
+    def _ask(self, step: ToolStep) -> str | None:
+        """Emit the tool use and its ``can_use_tool`` request; the request's id, or None when
+        prompts are not routed to stdio (the tool is denied at once)."""
         block = {"type": "tool_use", "id": step.tool_use_id, "name": step.name, "input": step.input}
         self._emit(self._assistant([block]))
         if not self.options.stdio_prompts:
             self._tool_result(step, "Permission prompts are not answered here.", is_error=True)
-            return
+            return None
         self.requests += 1
         request_id = f"stub-permission-{self.requests}"
-        turn.parked_on, turn.tool = request_id, step
         request = {
             "subtype": "can_use_tool",
             "tool_name": step.name,
@@ -232,19 +246,26 @@ class StubSession:
             "display_name": step.name,
         }
         self._emit({"type": "control_request", "request_id": request_id, "request": request})
+        return request_id
 
     def _permission_answer(self, response: Message) -> None:
+        request_id = response.get("request_id")
         turn = self.turn
-        if turn is None or turn.tool is None or response.get("request_id") != turn.parked_on:
+        if turn is not None and turn.tool is not None and request_id == turn.parked_on:
+            tool: ToolStep | None = turn.tool
+            turn.parked_on, turn.tool = None, None
+        else:
+            turn, tool = None, self.parked.pop(str(request_id), None)
+        if tool is None:
             return
         answer = response.get("response") or {}
         self._write_record("control", subtype="can_use_tool_answer", data=answer)
         if answer.get("behavior") == "allow":
-            self._tool_result(turn.tool, "ok", is_error=False)
+            self._tool_result(tool, "ok", is_error=False)
         else:
-            self._tool_result(turn.tool, str(answer.get("message", "denied")), is_error=True)
-        turn.parked_on, turn.tool = None, None
-        self._play()
+            self._tool_result(tool, str(answer.get("message", "denied")), is_error=True)
+        if turn is not None:
+            self._play()
 
     def _tool_result(self, step: ToolStep, content: str, *, is_error: bool) -> None:
         block = {

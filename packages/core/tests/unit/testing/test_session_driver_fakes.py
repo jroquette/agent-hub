@@ -16,6 +16,7 @@ from agent_hub.core.agent_sessions.driver import (
     StartSpec,
     TextBlock,
     TextDelta,
+    ToolResult,
     TurnResult,
 )
 from agent_hub.core.agent_sessions.errors import (
@@ -148,6 +149,25 @@ async def test_ends_turn_when_background_request_open() -> None:
     assert seen[1:] == [request, DEFAULT_RESULT]
     assert driver.answers == {"req-agent": Allow()}
     assert driver.calls[-1] == DriverCall("answer_permission", handle, ("req-agent", Allow()))
+
+
+async def test_plays_follow_up_after_result_when_background_request_answered() -> None:
+    request = a_permission_request(request_id="req-agent")
+    ran = ToolResult(tool_use_id="toolu_agent", content="ok")
+    driver = InMemorySessionDriver(
+        replies={"ask": (BackgroundRequest(request, then=(ran,)),), "next": ()}
+    )
+    handle = await driver.start(SPEC)
+    await driver.send(handle, "ask")
+    events = driver.events(handle)
+    seen = await _until_result(events)
+
+    await driver.answer_permission(handle, "req-agent", Allow())
+    await driver.send(handle, "next")
+    after = await _until_result(events)
+
+    assert seen[1:] == [request, DEFAULT_RESULT]
+    assert after == [ran, DEFAULT_RESULT]
 
 
 async def test_plays_permission_closed_when_scripted() -> None:
