@@ -18,6 +18,9 @@ and the subscribers (S4, E8).
   ``failed``): requests still open are denied ``by: closed``, a ``close`` record names the
   reason, the store row becomes final, then the driver is closed. The process's own exit ends
   it too (``failed`` with an ``error`` record when its code is not 0).
+- A request outlives its turn (a subagent's) and ends with exactly one ``permission.decision``:
+  the owner's answer, its deadline, an interrupt, the session's end, or the CLI cancelling it
+  (``PermissionClosed``, logged ``by: closed``).
 - No wall clock in here (P9): ``sweep(now)`` applies permission deadlines, idle timeouts and
   retention; the clock is injected.
 - The session's title becomes the one Claude Code gave it (its ``ai-title``, or the user's
@@ -1438,14 +1441,25 @@ class AgentSessionControl:
             if changed:
                 await live.publish(StatusFrame(status=state.status, end_reason=state.end_reason))
 
-    async def _close_request(self, live: LiveSession, request_id: str) -> None:
-        """Deny an open request because the session closes or is interrupted (``by: closed``);
-        the driver denies it itself."""
-        live.requests.pop(request_id, None)
+    async def _close_request(self, live: LiveSession, request_id: str) -> bool:
+        """Deny an open request because the session closes, is interrupted or the CLI dropped
+        it (``by: closed``); the driver denies it itself. False when it was not open, so a
+        request never gets a second decision."""
+        if live.requests.pop(request_id, None) is None:
+            return False
         live.answered.add(request_id)
         body = PermissionDecisionBody(request_id=request_id, decision="deny").as_body()
         body["message"] = closed_answer().message
         await self._emit(live, "permission.decision", body, by="closed", reserved=True)
+        return True
+
+    async def _on_closed(self, live: LiveSession, request_id: str) -> None:
+        """The CLI cancelled a parked request (P5): it ends denied ``by: closed``; a request
+        no longer open is left as it is."""
+        if live.ended or not await self._close_request(live, request_id):
+            return
+        live.state = apply(live.state, Answer(request_id=request_id))
+        await self._sync(live)
 
     async def _time_out(self, live: LiveSession, request_id: str) -> None:
         """Deny a request nobody answered before its deadline (AC-165.28)."""
@@ -1542,8 +1556,8 @@ class AgentSessionControl:
                 await self._on_init(live, event)
             case PermissionRequest():
                 await self._on_permission(live, event)
-            case PermissionClosed():
-                pass  # never a record of its own (P5); AGH-906 task 4 closes the request
+            case PermissionClosed(request_id=request_id):
+                await self._on_closed(live, request_id)
             case TurnResult():
                 await self._on_result(live, event)
             case Exited(code=code):
@@ -1619,10 +1633,8 @@ class AgentSessionControl:
         await self._sync(live)
 
     async def _on_result(self, live: LiveSession, result: TurnResult) -> None:
+        # A request still open (a subagent's) outlives the turn: it ends with its own decision.
         await self._emit(live, "result", _event_body(result), by="driver")
-        for request_id in list(live.requests):  # the driver ended the turn with them
-            live.requests.pop(request_id)
-            live.answered.add(request_id)
         session = live.session
         fields: AgentSessionFields = {
             "cost_usd": self._session_cost(live, result.cost_usd),
