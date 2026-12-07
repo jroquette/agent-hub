@@ -184,6 +184,8 @@ type WorkdirSource = Callable[[str], WorkdirListing]
 INTERRUPT_SECONDS: Final = 0.5
 CLOSE_SECONDS: Final = 1.0
 DRAIN_SECONDS: Final = 1.0
+# The message of the ``by: server`` denial of a request still open when hub web stops cleanly.
+SERVER_STOPPED_MESSAGE: Final = "hub web went down"
 # Records the server writes while a session ends, and the driver's last ones: they use the
 # log's headroom (E12).
 _RESERVED_KINDS: Final = frozenset({"result", "exited"})
@@ -1449,14 +1451,21 @@ class AgentSessionControl:
             if changed:
                 await live.publish(StatusFrame(status=state.status, end_reason=state.end_reason))
 
-    async def _close_request(self, live: LiveSession, request_id: str) -> None:
-        """Deny an open request because the session closes or is interrupted (``by: closed``);
-        the driver denies it itself."""
+    async def _close_request(
+        self,
+        live: LiveSession,
+        request_id: str,
+        *,
+        by: RecordBy = "closed",
+        message: str | None = None,
+    ) -> None:
+        """Deny an open request because the session closes or is interrupted (``by: closed``,
+        or ``by: server`` on a clean stop); the driver denies it itself."""
         live.requests.pop(request_id, None)
         live.answered.add(request_id)
         body = PermissionDecisionBody(request_id=request_id, decision="deny").as_body()
-        body["message"] = closed_answer().message
-        await self._emit(live, "permission.decision", body, by="closed", reserved=True)
+        body["message"] = closed_answer().message if message is None else message
+        await self._emit(live, "permission.decision", body, by=by, reserved=True)
 
     async def _time_out(self, live: LiveSession, request_id: str) -> None:
         """Deny a request nobody answered before its deadline (AC-165.28)."""
@@ -1515,8 +1524,14 @@ class AgentSessionControl:
             if full is not None:
                 truncated = LogTruncatedBody(cap=full.cap, limit=full.limit).as_body()
                 await self._emit(live, "log.truncated", truncated, by="server")
+            stopped = reason == EndReason.SERVER_STOPPED
             for request_id in list(live.requests):
-                await self._close_request(live, request_id)
+                if stopped:
+                    await self._close_request(
+                        live, request_id, by="server", message=SERVER_STOPPED_MESSAGE
+                    )
+                else:
+                    await self._close_request(live, request_id)
             if running and not exited and reason != EndReason.CLOSED:
                 await self._emit(live, "interrupt", {}, by="server")
                 await _bounded(self._driver.interrupt(live.handle), INTERRUPT_SECONDS)

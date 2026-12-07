@@ -3,7 +3,9 @@ from collections.abc import Callable
 import pytest
 from pydantic import JsonValue
 
+from agent_hub.core.agent_sessions.agent_session import PermissionDecision
 from agent_hub.core.agent_sessions.driver import PermissionRequest, TextBlock
+from agent_hub.core.agent_sessions.errors import SessionTerminalError
 from agent_hub.core.agent_sessions.records import Before
 from agent_hub.core.agent_sessions.reopen import before_of
 from agent_hub.core.testing.agent_session_rig import Rig
@@ -58,3 +60,19 @@ async def test_close_record_says_before_when_clean_stop(make_rig: MakeRig) -> No
         {"reason": "server_stopped", "before": "busy"},
         {"reason": "server_stopped", "before": "idle"},
     ]
+
+
+@pytest.mark.anyio
+async def test_closes_open_request_by_server_when_clean_stop(make_rig: MakeRig) -> None:
+    rig = make_rig(replies={"Ask first.": (ASK, TextBlock(block=0, text="done"))})
+    waiting = await rig.create("Ask first.")
+    await rig.until_status(waiting.id, "waiting_permission")
+
+    await rig.control.shutdown()
+
+    decisions = [(r.by, r.body) for r in rig.records(waiting.id) if r.kind == "permission.decision"]
+    assert decisions == [
+        ("server", {"request_id": "req-1", "decision": "deny", "message": "hub web went down"})
+    ]
+    with pytest.raises(SessionTerminalError):
+        await rig.control.answer(waiting.id, "req-1", PermissionDecision(decision="allow"))
