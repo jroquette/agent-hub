@@ -1,5 +1,5 @@
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
 from datetime import UTC, datetime
 
 import pytest
@@ -9,7 +9,12 @@ from agent_hub.core.agent_sessions.agent_session import AgentSessionStatus, Perm
 from agent_hub.core.agent_sessions.driver import PermissionRequest, TextBlock
 from agent_hub.core.agent_sessions.errors import SessionTerminalError
 from agent_hub.core.agent_sessions.records import Before, LogRecord, RecordBy, RecordKind
-from agent_hub.core.agent_sessions.reopen import before_of, lost_call, reopen_kind
+from agent_hub.core.agent_sessions.reopen import (
+    before_of,
+    lost_call,
+    reopen_kind,
+    went_down_message,
+)
 from agent_hub.core.testing.agent_session_rig import Rig
 from agent_hub.core.testing.agent_session_store_fakes import InMemoryAgentSessionStore
 from agent_hub.core.testing.read_model_builders import an_agent_session
@@ -319,3 +324,64 @@ async def test_reads_candidates_within_budget_when_logs_full(make_rig: MakeRig) 
 
     assert [c.kind for c in candidates] == ["waiting"] * 4
     assert spent <= 2.0
+
+
+@pytest.fixture
+def tokyo_time(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The process's local time is UTC+9 (a POSIX TZ, no tz database needed)."""
+    monkeypatch.setenv("TZ", "JST-9")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def _lost(name: str, tool_input: dict[str, JsonValue]) -> LogRecord:
+    body: dict[str, JsonValue] = {"tool_use_id": "t-1", "name": name, "input": tool_input}
+    return LogRecord(seq=1, at=AT, kind="tool.call", by="driver", body=body)
+
+
+@pytest.mark.parametrize(
+    ("lost", "shown"),
+    [
+        (_lost("Bash", {"command": "make check"}), "make check"),
+        (_lost("Bash", {"command": "cd app\nmake check"}), "cd app make check"),
+        (_lost("Read", {"file_path": "docs/a.md"}), "Read"),
+    ],
+)
+@pytest.mark.usefixtures("tokyo_time")
+def test_message_names_lost_command_when_busy(lost: LogRecord, shown: str) -> None:
+    message = went_down_message("busy", AT, lost=lost, waiting_on=None)
+
+    assert message == (
+        f"hub web went down at 02:39; the running command {shown} was lost; carry on from there"
+    )
+
+
+@pytest.mark.usefixtures("tokyo_time")
+def test_message_says_none_when_no_lost_call() -> None:
+    message = went_down_message("busy", AT, lost=None, waiting_on=None)
+
+    assert message == (
+        "hub web went down at 02:39; the running command none was lost; carry on from there"
+    )
+
+
+@pytest.mark.usefixtures("tokyo_time")
+def test_message_asks_again_when_waiting() -> None:
+    body: dict[str, JsonValue] = {
+        "request_id": "req-1",
+        "tool": "Bash",
+        "request_kind": "tool",
+        "summary": "rm -rf build\nmake",
+    }
+    waiting_on = LogRecord(seq=2, at=AT, kind="permission.request", by="driver", body=body)
+
+    lost = _lost("Bash", {"command": "rm"})
+
+    message = went_down_message("waiting", AT, lost=lost, waiting_on=waiting_on)
+
+    assert message == (
+        "hub web went down at 02:39; you were waiting for the owner on rm -rf build make;"
+        " ask it again"
+    )

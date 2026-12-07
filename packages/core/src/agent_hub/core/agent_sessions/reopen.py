@@ -117,6 +117,38 @@ def lost_call(records: Sequence[LogRecord]) -> LogRecord | None:
     )
 
 
+def went_down_message(
+    kind: ReopenKind, at: datetime, *, lost: LogRecord | None, waiting_on: LogRecord | None
+) -> str:
+    """The message hub web sends a reopened session (AC-14, AC-15): when it went down, in the
+    local time zone, then the command it lost (busy) or the request to ask again (waiting)."""
+    went_down = f"hub web went down at {at.astimezone():%H:%M}"
+    if kind == "waiting":
+        summary = _body_text(waiting_on, "summary") or _body_text(waiting_on, "tool") or "none"
+        return f"{went_down}; you were waiting for the owner on {summary}; ask it again"
+    return f"{went_down}; the running command {_lost_command(lost)} was lost; carry on from there"
+
+
+def _lost_command(lost: LogRecord | None) -> str:
+    """The lost call's command (Bash) or tool name, on one line; ``none`` with no lost call."""
+    if lost is None:
+        return "none"
+    tool_input = lost.body.get("input")
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    if lost.body.get("name") == "Bash" and isinstance(command, str) and command.strip():
+        return _one_line(command)
+    return _body_text(lost, "name") or "none"
+
+
+def _body_text(record: LogRecord | None, key: str) -> str:
+    value = record.body.get(key) if record is not None else None
+    return _one_line(value) if isinstance(value, str) else ""
+
+
+def _one_line(text: str) -> str:
+    return " ".join(line.strip() for line in text.splitlines() if line.strip())
+
+
 def _after_last_close(records: Sequence[LogRecord]) -> Sequence[LogRecord]:
     closes = [i for i, r in enumerate(records) if r.kind == "close"]
     return records[closes[-1] + 1 :] if closes else records
