@@ -933,6 +933,38 @@ describe("Transcript (sending-feedback)", () => {
   });
 });
 
+describe("Transcript (hub web message)", () => {
+  const text =
+    "hub web went down at 10:02; the running command npm test was lost; carry on from there";
+  const fromServer = (seq: number): StreamItem => ({
+    type: "record",
+    record: aLogRecord("user.message", { seq, by: "server", body: { text } }),
+  });
+
+  it("hub web message: shows as from hub web, not You (AC-14)", () => {
+    show([{ type: "record", record: aLogRecord("user.message", { seq: 1 }) }, fromServer(2)]);
+
+    const log = screen.getByRole("log", { name: "Conversation" });
+    const row = within(log).getByText(text).closest<HTMLElement>(".as-notice");
+    if (!row) throw new Error("no hub web row");
+    expect(row).toHaveTextContent(/^From hub web/);
+    expect(row).not.toHaveTextContent("You");
+    expect(row.closest(".as-msg-user")).toBeNull();
+    expect(screen.getByText("Run the tests.").closest(".as-msg")).toHaveTextContent("You:");
+  });
+
+  it("hub web message: a pending send with the same text stays pending", () => {
+    const { state } = show([
+      { type: "record", record: aLogRecord("user.message", { seq: 1 }) },
+      { type: "sending", key: "s-1", text },
+      fromServer(2),
+    ]);
+
+    expect(state.sending).toHaveLength(1);
+    expect(screen.getByText("Sending…")).toBeInTheDocument();
+  });
+});
+
 describe("Transcript (message-meta)", () => {
   afterEach(() => {
     vi.useRealTimers();

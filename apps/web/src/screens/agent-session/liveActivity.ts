@@ -109,17 +109,19 @@ function liveCall(state: TranscriptState, tool: ToolView, depth: number): LiveCa
   };
 }
 
-/** The index of the open turn's user message (a message queued during it starts none); with
- * `ended`, of the last turn's even once it ended. */
+/** The index of the open turn's user message (a message queued during it starts none), or of
+ * hub web's message that reopened it; with `ended`, of the last turn's even once it ended. */
 function turnIndex(state: TranscriptState, ended = false): number {
   if (!state.turnOpen && !ended) return -1;
-  return state.entries.findLastIndex((entry) => entry.kind === "user" && !entry.queued);
+  return state.entries.findLastIndex(
+    (entry) => (entry.kind === "user" && !entry.queued) || entry.kind === "hub",
+  );
 }
 
 /** The open turn's start: its user message, when the transcript holds it. */
 function turnStart(state: TranscriptState): string | null {
   const user = state.entries[turnIndex(state)];
-  return user?.kind === "user" ? user.at : null;
+  return user?.kind === "user" || user?.kind === "hub" ? user.at : null;
 }
 
 export const FEED_MAX = 40;
