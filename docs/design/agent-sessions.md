@@ -24,7 +24,9 @@ them; the routes and frames are in [API.md](../API.md#agent-sessions), the produ
   keeps it. `add_dirs` are folders the server resolved for it to read besides its own.
 - Driver events, a closed union: `init` (Claude's `session_id`, model, slash commands), `text.delta`, `text`,
   `thinking`, `tool.call`, `tool.result`, `todos`, `permission.request` (`request_kind`: `tool`,
-  `ask_user_question`, `plan_approval`; suggestions), `result` (cost, usage, terminal reason), `error`, `exited`.
+  `ask_user_question`, `plan_approval`; suggestions), `permission.closed` (the CLI cancelled a parked request
+  nobody answered yet; never a record of its own: control closes the request with a `permission.decision`
+  `by: closed`), `result` (cost, usage, terminal reason), `error`, `exited`.
 - `ClaudeSdkSessionDriver` (`claude_sessions/sdk_driver.py`, `claude-agent-sdk==0.2.165`): one `ClaudeSDKClient` per
   session, streaming input, partial messages, `can_use_tool` parked on a future, `cli_path` = the absolute
   `shutil.which("claude")` of `hub web`'s `PATH`; setting sources stay the CLI's defaults (CLAUDE.md, hooks, skills,
@@ -54,9 +56,12 @@ them; the routes and frames are in [API.md](../API.md#agent-sessions), the produ
 | --- | --- | --- |
 | `idle` | no turn running (a new session without a prompt starts here) | `running` on a message |
 | `running` | a turn is open | `waiting_permission`, `idle` on its `result` |
-| `waiting_permission` | at least one request unanswered | `running` when all are answered |
+| `waiting_permission` | at least one request unanswered | `running` when all are answered (`idle` once its turn ended) |
 | `ended` | closed, idle timeout, server stopped, log full | (terminal; Resume starts a new session) |
 | `failed` | the CLI exited non-zero or broke the protocol | (terminal) |
+
+A turn's `result` keeps the requests still open (a subagent's can outlive its turn): the session stays
+`waiting_permission` until each is answered, denied or cancelled, then is `idle`.
 
 `end_reason` is `closed`, `idle_timeout`, `server_stopped`, `failed` or `log_full`. A command on a terminal session
 is refused (`terminal`, or `log-full` naming Resume); a command while an interrupted turn ends is `busy`.
@@ -66,7 +71,11 @@ is refused (`terminal`, or `log-full` naming Resume); a command while an interru
 - `AgentSessionControl` (`control.py`) owns the live sessions in `hub web`'s event loop: `create`, `send` (queued
   while a turn runs), `interrupt`, `answer`, `change_settings`, `close` (idempotent), `delete` (ended only),
   `snapshot` (with the open request's raw summary), `events` (a page of the stored log), `subscribe`.
+- `interrupt` denies every open request `by: closed`, a request left open after its turn included, so it works
+  between turns too; the driver denies the parked ones itself.
 - No sleeps in core: `sweep(now)` applies permission deadlines (deny by `timeout`), the idle timeout and retention.
+  The idle clock runs only while a session is `idle` with no request or task open: a session waiting for an answer
+  never idles out, and its clock starts again when it becomes `idle`.
   The API's `SessionRuntime` sweeps every 0.5 s (no purge) and hourly (with purge), and on exit calls `shutdown()`:
   each session in parallel is interrupted, closed, its process group killed if needed, stored `ended` /
   `server_stopped`, all within 5 s. At start, rows a crash left open become `ended` / `server_stopped`.
@@ -99,8 +108,10 @@ is refused (`terminal`, or `log-full` naming Resume); a command while an interru
 | retention days after the end (`--session-retention-days`) | 30 | 1-3650 |
 
 At the live-sessions limit, a start or a reopen first ends the local session idle the longest (no request open)
-`idle_timeout`, `by: server`; a message reopens it in place. Only when every live session is running, waiting on a
-request or a cloud one is the start refused (429 `limit`). With `--sessions-max 0` (the playground's conductor) no
+`idle_timeout`, `by: server`; a message reopens it in place. A session running, waiting on a request (one left open
+after its turn included) or running a task is never ended for the limit. Only when every live session is one of
+those or a cloud one is the start refused (`LiveLimitError`, 429 `limit`); the refusal lists the live local sessions
+(`LimitedSession`: id, title, status), so the owner can pick one to close. With `--sessions-max 0` (the playground's conductor) no
 session is ended or refused for the limit.
 
 **No live-session limit (AGH-383, [ADR 0042](../adr/0042-no-live-session-limit-in-the-playground.md))**
@@ -1007,7 +1018,9 @@ the menus are the web app's. AC-681.9 and AC-681.10 are for the owner to confirm
   and `auto` reach a `hub web` session only as the user's own choice (the bullet above), and `hub bench` sessions
   (`acceptEdits`, in a benchmark case's throwaway checkout) are outside this rule.
 - Stored text is redacted; the live view is not; no log line, problem detail or metric holds conversation text.
-- Every request and decision is a record; an unanswered request is a deny, never an allow.
+- Every request and decision is a record; an unanswered request is a deny, never an allow. A live session ends each
+  request with exactly one `permission.decision` (the owner's answer, the deadline, an interrupt, the session's end
+  or the CLI cancelling it); a later answer is refused (`answered`) and never reaches another request.
 - No `claude` survives `hub web`; session control is off in the container (`AGENT_HUB_IN_CONTAINER=1`).
 - The token is never on a command line: `--open` hands the browser a mode-0600 `file://` page that redirects to the
   token URL, removed when `hub web` stops.
