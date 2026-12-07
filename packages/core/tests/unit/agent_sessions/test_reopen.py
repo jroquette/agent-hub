@@ -5,9 +5,16 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import JsonValue
 
-from agent_hub.core.agent_sessions.agent_session import AgentSessionStatus, PermissionDecision
-from agent_hub.core.agent_sessions.driver import PermissionRequest, TextBlock
-from agent_hub.core.agent_sessions.errors import SessionTerminalError
+from agent_hub.core.agent_sessions.agent_session import (
+    AgentSession,
+    AgentSessionStatus,
+    EndReason,
+    PermissionDecision,
+    SendMessage,
+)
+from agent_hub.core.agent_sessions.driver import PastSession, PermissionRequest, TextBlock
+from agent_hub.core.agent_sessions.errors import SessionTerminalError, UnknownPermissionError
+from agent_hub.core.agent_sessions.limits import SessionLimits
 from agent_hub.core.agent_sessions.records import Before, LogRecord, RecordBy, RecordKind
 from agent_hub.core.agent_sessions.reopen import (
     before_of,
@@ -15,10 +22,10 @@ from agent_hub.core.agent_sessions.reopen import (
     reopen_kind,
     went_down_message,
 )
-from agent_hub.core.testing.agent_session_rig import Rig
+from agent_hub.core.testing.agent_session_rig import HUB_PATH, Rig
 from agent_hub.core.testing.agent_session_store_fakes import InMemoryAgentSessionStore
-from agent_hub.core.testing.read_model_builders import an_agent_session
-from agent_hub.core.testing.session_driver_fakes import Hold
+from agent_hub.core.testing.read_model_builders import CLAUDE_SESSION_ID, an_agent_session
+from agent_hub.core.testing.session_driver_fakes import Hold, InMemorySessionDriver
 
 type MakeRig = Callable[..., Rig]
 
@@ -385,3 +392,161 @@ def test_message_asks_again_when_waiting() -> None:
         "hub web went down at 02:39; you were waiting for the owner on rm -rf build make;"
         " ask it again"
     )
+
+
+CONVERSATION = PastSession(
+    session_id=CLAUDE_SESSION_ID, title="Run the tests", last_activity=CRASHED_AT, cwd=HUB_PATH
+)
+REOPEN_ASK = PermissionRequest(request_id="req-2", tool="Bash", input={"command": "ls"})
+
+
+async def _restart(rig: Rig) -> tuple[AgentSession, ...]:
+    """What hub web does as it starts again: read the candidates, end what a crash left
+    unfinished, then reopen them."""
+    candidates = await rig.control.reopen_candidates()
+    rig.store.end_unfinished(rig.clock(), EndReason.SERVER_STOPPED)
+    return await rig.control.reopen_after_restart(candidates)
+
+
+def _server_messages(rig: Rig, session_id: str) -> list[object]:
+    return [
+        r.body.get("text")
+        for r in rig.records(session_id)
+        if r.kind == "user.message" and r.by == "server"
+    ]
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("tokyo_time")
+async def test_sends_lost_command_message_when_reopen_after_crash(make_rig: MakeRig) -> None:
+    store = InMemoryAgentSessionStore()
+    _stored(store, "s-run", RUNNING, _message("web"), _call("t-1"), ("text", "driver", {}))
+    rig = make_rig(store=store, past_sessions=(CONVERSATION,))
+
+    reopened = await _restart(rig)
+
+    message = "hub web went down at 02:41; the running command Bash was lost; carry on from there"
+    assert [s.id for s in reopened] == ["s-run"]
+    assert _server_messages(rig, "s-run") == [message]
+    assert [c.args[0] for c in rig.driver.calls if c.method == "send"] == [message]
+
+
+@pytest.mark.anyio
+async def test_reopen_reasks_when_waiting_at_crash(make_rig: MakeRig) -> None:
+    store = InMemoryAgentSessionStore()
+    _stored(store, "s-wait", WAITING, _message("web"), _ask("req-1"))
+    driver = InMemorySessionDriver(
+        turns=[(REOPEN_ASK, TextBlock(block=0, text="done"))], past_sessions=(CONVERSATION,)
+    )
+    rig = make_rig(store=store, driver=driver)
+
+    await _restart(rig)
+    await rig.until_status("s-wait", "waiting_permission")
+
+    requests = [
+        r.body["request_id"] for r in rig.records("s-wait") if r.kind == "permission.request"
+    ]
+    assert requests == ["req-1", "req-2"]
+    assert _decisions(store, "s-wait") == [
+        ("server", {"request_id": "req-1", "decision": "deny", "message": "hub web went down"})
+    ]
+    with pytest.raises(UnknownPermissionError):
+        await rig.control.answer("s-wait", "req-1", PermissionDecision(decision="allow"))
+    assert len(_decisions(store, "s-wait")) == 1
+    assert rig.store.get("s-wait").status == WAITING
+
+
+@pytest.mark.anyio
+async def test_reopen_after_crash_says_why_when_conversation_missing(make_rig: MakeRig) -> None:
+    store = InMemoryAgentSessionStore()
+    _stored(store, "s-run", RUNNING, _message("web"), _task("running"))
+    _stored(store, "s-no-id", RUNNING, _message("web"), _task("running"))
+    store.update("s-no-id", claude_session_id=None)
+    rig = make_rig(store=store)
+
+    reopened = await _restart(rig)
+
+    errors = {
+        i: [(r.by, r.body) for r in rig.records(i) if r.kind == "error"]
+        for i in ("s-run", "s-no-id")
+    }
+    assert reopened == ()
+    assert errors == {
+        "s-run": [
+            (
+                "server",
+                {
+                    "message": "hub web could not reopen this session:"
+                    " Claude no longer has its conversation"
+                },
+            )
+        ],
+        "s-no-id": [
+            (
+                "server",
+                {
+                    "message": "hub web could not reopen this session:"
+                    " the session is not a local ended one"
+                },
+            )
+        ],
+    }
+    assert {rig.store.get(i).status for i in ("s-run", "s-no-id")} == {ENDED}
+
+
+@pytest.mark.anyio
+async def test_reopens_waiting_first_when_over_sessions_max(make_rig: MakeRig) -> None:
+    store = InMemoryAgentSessionStore()
+    _stored(store, "s-busy", RUNNING, _message("web"), _task("running"))
+    _stored(store, "s-wait", WAITING, _message("web"), _ask("req-1"))
+    driver = InMemorySessionDriver(turns=[(Hold(),)], past_sessions=(CONVERSATION,))
+    rig = make_rig(store=store, driver=driver, limits=SessionLimits(sessions_max=1))
+
+    reopened = await _restart(rig)
+
+    last = rig.records("s-busy")[-1]
+    assert [s.id for s in reopened] == ["s-wait"]
+    assert (rig.store.get("s-busy").status, last.kind, last.by, last.body) == (
+        ENDED,
+        "error",
+        "server",
+        {
+            "message": "hub web could not reopen this session:"
+            " at most 1 live agent sessions; close one to start another"
+        },
+    )
+
+
+@pytest.mark.anyio
+async def test_reopen_after_crash_sends_message_once_when_restarted_twice(
+    make_rig: MakeRig,
+) -> None:
+    store = InMemoryAgentSessionStore()
+    _stored(store, "s-run", RUNNING, _message("web"), _task("running"))
+    first = make_rig(store=store, past_sessions=(CONVERSATION,))
+    await _restart(first)
+    await first.until(lambda: "result" in first.kinds("s-run"))
+
+    second = make_rig(store=store, past_sessions=(CONVERSATION,))
+    candidates = await second.control.reopen_candidates()
+
+    assert candidates == ()
+    assert len(_server_messages(second, "s-run")) == 1
+
+
+@pytest.mark.anyio
+async def test_reopen_returns_live_session_when_message_reopened_it_first(
+    make_rig: MakeRig,
+) -> None:
+    store = InMemoryAgentSessionStore()
+    _stored(store, "s-run", RUNNING, _message("web"), _task("running"))
+    rig = make_rig(store=store, past_sessions=(CONVERSATION,))
+    candidates = await rig.control.reopen_candidates()
+    store.end_unfinished(rig.clock(), EndReason.SERVER_STOPPED)
+
+    await rig.control.send("s-run", SendMessage(text="Go on."))
+    reopened = await rig.control.reopen_after_restart(candidates)
+
+    assert [s.id for s in reopened] == ["s-run"]
+    assert _server_messages(rig, "s-run") == []
+    assert [c.args[0] for c in rig.driver.calls if c.method == "send"] == ["Go on."]

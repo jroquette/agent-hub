@@ -149,6 +149,7 @@ from agent_hub.core.agent_sessions.reopen import (
     open_requests,
     reopen_candidate,
     reopen_kind,
+    went_down_message,
 )
 from agent_hub.core.agent_sessions.repo_changes import (
     MAX_REPOS,
@@ -194,8 +195,12 @@ CLOSE_SECONDS: Final = 1.0
 DRAIN_SECONDS: Final = 1.0
 # The message of the ``by: server`` denial of a request still open when hub web stops cleanly.
 SERVER_STOPPED_MESSAGE: Final = "hub web went down"
-# The ``error`` record of a session that should reopen but whose log could not be read.
-UNREADABLE_LOG_MESSAGE: Final = "hub web could not reopen this session: its log could not be read"
+# The ``error`` record of a session that should reopen but cannot (D17), and its causes.
+REOPEN_FAILED: Final = "hub web could not reopen this session: "
+UNREADABLE_LOG_MESSAGE: Final = REOPEN_FAILED + "its log could not be read"
+_NOT_LOCAL_ENDED: Final = "the session is not a local ended one"
+_CONVERSATION_MISSING: Final = "Claude no longer has its conversation"
+_START_FAILED: Final = "its start failed"
 # Reading the sessions to reopen: the rows a crash left unfinished, at most how many rows of
 # each kind, and how many of a stopped log's last records tell whether it stays ended.
 _UNFINISHED: Final = frozenset(AgentSessionStatus) - TERMINAL_STATUSES
@@ -932,12 +937,13 @@ class AgentSessionControl:
         images: tuple[DriverImage, ...],
         *,
         files: tuple[DriverFile, ...] = (),
+        by: RecordBy = "web",
     ) -> None:
-        """Log the first prompt (a marker per image and file, never their bytes), start the
-        pump, then send the prompt with its images and files."""
+        """Log the first prompt ``by`` its author (a marker per image and file, never their
+        bytes), start the pump, then send the prompt with its images and files."""
         if prompt is not None:
             body = _user_message_body(prompt, images, files)
-            await self._emit(live, "user.message", body.as_body(), by="web")
+            await self._emit(live, "user.message", body.as_body(), by=by)
         pump = asyncio.create_task(self._pump(live), name=f"agent-session-{live.id}")
         live.pump = pump
         self._pumps.add(pump)
@@ -1229,6 +1235,65 @@ class AgentSessionControl:
         )
         self._store.append(agent_session_id, [record_text.redacted(raw, self._limits)])
 
+    async def reopen_after_restart(
+        self, candidates: Sequence[ReopenCandidate]
+    ) -> tuple[AgentSession, ...]:
+        """Reopen the sessions ``reopen_candidates`` read, in place, each on the message that
+        says hub web went down (``user.message`` ``by: server``; P11 / Q6): the waiting ones
+        first, then the busy ones, each group latest first, at most ``sessions_max`` (0: no
+        limit). One that cannot reopen, past the limit included, stays ended with an ``error``
+        record that says why (D17); one failure never stops the others. One a message reopened
+        first gets no second message. Returns the sessions live now."""
+        ordered = sorted(candidates, key=lambda c: (c.kind != "waiting", -c.at.timestamp()))
+        limit = self._limits.sessions_max
+        reopened: list[AgentSession] = []
+        for candidate in ordered:
+            if limit and len(reopened) >= limit:
+                why = str(LiveLimitError(limit=limit))
+            else:
+                try:
+                    outcome = await self._reopen_after_restart(candidate)
+                except (SessionsUnavailableError, LiveLimitError) as error:
+                    why = str(error)
+                except Exception:  # noqa: BLE001 -- one session's failure never stops the others
+                    why = _START_FAILED
+                else:
+                    if isinstance(outcome, LiveSession):
+                        reopened.append(self._marked(outcome.view()))
+                        continue
+                    why = outcome
+            body: dict[str, JsonValue] = {"message": REOPEN_FAILED + why}
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(self._append_offline, candidate.session.id, "error", body)
+        return tuple(reopened)
+
+    async def _reopen_after_restart(self, candidate: ReopenCandidate) -> LiveSession | str:
+        """The session reopened on the went-down message, or already live; else why not."""
+        async with self._admission:
+            live = self._live.get(candidate.session.id)
+            if live is not None and not live.ended:
+                return live  # a message reopened it first
+            stored, why = await self._why_not_reopened(candidate.session.id)
+        if why is not None:
+            return why
+        message = went_down_message(
+            candidate.kind, candidate.at, lost=candidate.lost, waiting_on=candidate.waiting_on
+        )
+        live = await self._reopen(stored, message=message)
+        return _CONVERSATION_MISSING if live is None else live
+
+    async def _why_not_reopened(self, agent_session_id: str) -> tuple[AgentSession, str | None]:
+        """The stored row, and why ``_reopen`` would leave it ended (None: it would not)."""
+        stored = await asyncio.to_thread(self._store.get, agent_session_id)
+        ended = stored.status in {AgentSessionStatus.ENDED, AgentSessionStatus.FAILED}
+        if not ended or stored.kind != "local" or stored.claude_session_id is None:
+            return stored, _NOT_LOCAL_ENDED
+        resolved = (await self._listing(stored.project)).resolve(stored.workdir_id)
+        listed = await self._driver.list_resumable(resolved.path)
+        if all(past.session_id != stored.claude_session_id for past in listed):
+            return stored, _CONVERSATION_MISSING
+        return stored, None
+
     # Starting
 
     async def _listing(self, project: str) -> WorkdirListing:
@@ -1343,11 +1408,14 @@ class AgentSessionControl:
                 return reopened
         raise SessionTerminalError(agent_session_id, status=session.status.value)
 
-    async def _reopen(self, session: AgentSession) -> LiveSession | None:
+    async def _reopen(
+        self, session: AgentSession, *, message: str | None = None
+    ) -> LiveSession | None:
         """Drive an ended local session again, same id and log, on its Claude conversation
-        (``--resume``): ``idle``, its log budget counted from what it holds. None when Claude
-        no longer lists that conversation for the workdir (it never got a message, or was
-        removed): the session stays ended."""
+        (``--resume``): ``idle``, its log budget counted from what it holds; with ``message``,
+        ``running`` on that message ``by: server`` (sent only when this call reopens it). None
+        when Claude no longer lists that conversation for the workdir (it never got a message,
+        or was removed): the session stays ended."""
         async with self._admission:
             live = self._live.get(session.id)
             if live is not None and not live.ended:
@@ -1366,8 +1434,9 @@ class AgentSessionControl:
             # awaits until its budget is set, so no record is admitted by a fresh one.
             budget, digest = await asyncio.to_thread(self._log_of, session.id)
             now = self._clock()
+            state = start_state(with_prompt=message is not None)
             fields: AgentSessionFields = {
-                "status": AgentSessionStatus.IDLE,
+                "status": state.status,
                 "end_reason": None,
                 "ended_at": None,
                 "updated_at": now,
@@ -1394,12 +1463,12 @@ class AgentSessionControl:
                 # A read-only session stays read-only once reopened.
                 tool_access=reopened.tool_access,
             )
-            state = start_state(with_prompt=False)
             live = await self._start(reopened, spec, state)
-            live.idle_since = now
+            if message is None:
+                live.idle_since = now
             live.budget = budget
             try:
-                await self._begin(live, None, ())
+                await self._begin(live, message, (), by="server")
             except Exception:
                 await self._fail_start(live)
                 raise
