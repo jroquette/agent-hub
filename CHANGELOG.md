@@ -11,6 +11,13 @@ Entries before 0.11.0 were written afterwards from the merged PR titles.
 
 ## [Unreleased]
 
+### Changed
+
+- Sessions survive a `hub web` restart (AGH-907, ADR 0071): a local session that was busy or waiting for you when
+  `hub web` stopped or crashed reopens on its own at the next start, with a message from `hub web` that says what was
+  lost; an idle one stays ended, as before. Without `--token-file`, `hub web` now says at start that open tabs need
+  the new address.
+
 ## [0.39.0] - 2026-11-16
 
 ### Changed
