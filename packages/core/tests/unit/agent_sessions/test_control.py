@@ -53,6 +53,7 @@ from agent_hub.core.agent_sessions.errors import (
     InvalidMessageFileError,
     InvalidScreenshotError,
     InvalidWorkdirError,
+    LimitedSession,
     LiveLimitError,
     LogFullError,
     MessageTooLargeError,
@@ -311,6 +312,75 @@ async def test_keeps_idle_session_with_running_task_when_limit_reached(
         await rig.create()
 
     assert (await rig.control.snapshot(first.id)).ended_at is None
+
+
+async def _busy_and_waiting(rig: Rig) -> tuple[AgentSession, AgentSession, AgentSession]:
+    """A session waiting on a request after its turn ended, a running one and an idle one with a
+    task running, in that order, each started a second after the one before."""
+    waiting = await rig.create("Spawn a subagent.")
+    await rig.until(lambda: "result" in rig.kinds(waiting.id))
+    await rig.until_status(waiting.id, "waiting_permission")
+    rig.clock.advance(1)
+    running = await rig.create("Work.")
+    rig.clock.advance(1)
+    tasked = await rig.create("Review.")
+    await rig.until_status(tasked.id, "idle")
+    rig.clock.advance(1)
+    return waiting, running, tasked
+
+
+LIMIT_REPLIES: dict[str, Turn] = {
+    "Spawn a subagent.": (
+        BackgroundRequest(a_permission_request(request_id="req-agent")),
+        TextBlock(block=0, text="spawned"),
+    ),
+    "Work.": (Hold(),),
+    "Review.": (TaskEvent(task_id="task-1", status="running", description="Review"),),
+}
+
+
+async def test_never_frees_waiting_or_busy_session_when_limit_reached(
+    make_rig: MakeRig,
+) -> None:
+    rig = make_rig(limits=SessionLimits(sessions_max=4), replies=LIMIT_REPLIES)
+    kept = await _busy_and_waiting(rig)
+    idle = await rig.create()
+    rig.clock.advance(60)
+
+    await rig.create("Work.")
+    freed = await rig.until_status(idle.id, "ended")
+    with pytest.raises(LiveLimitError):
+        await rig.create()
+
+    assert freed.end_reason == EndReason.IDLE_TIMEOUT
+    snapshots = [await rig.control.snapshot(s.id) for s in kept]
+    assert [s.ended_at for s in snapshots] == [None, None, None]
+    assert [s.status for s in snapshots] == [
+        AgentSessionStatus.WAITING_PERMISSION,
+        AgentSessionStatus.RUNNING,
+        AgentSessionStatus.IDLE,
+    ]
+
+
+async def test_lists_sessions_when_limit_reached_and_every_session_busy_or_waiting(
+    make_rig: MakeRig,
+) -> None:
+    rig = make_rig(limits=SessionLimits(sessions_max=3), replies=LIMIT_REPLIES)
+    waiting, running, tasked = await _busy_and_waiting(rig)
+
+    with pytest.raises(LiveLimitError) as refused:
+        await rig.create()
+
+    assert refused.value.limit == 3
+    assert refused.value.sessions == (
+        LimitedSession(
+            id=waiting.id,
+            title="Spawn a subagent.",
+            status=AgentSessionStatus.WAITING_PERMISSION,
+        ),
+        LimitedSession(id=running.id, title="Work.", status=AgentSessionStatus.RUNNING),
+        LimitedSession(id=tasked.id, title="Review.", status=AgentSessionStatus.IDLE),
+    )
 
 
 async def test_reopens_session_ended_for_a_slot_when_message_sent(make_rig: MakeRig) -> None:

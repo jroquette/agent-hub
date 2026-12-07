@@ -1,6 +1,10 @@
+from dataclasses import asdict
+
+from agent_hub.core.agent_sessions.agent_session import AgentSessionStatus
 from agent_hub.core.agent_sessions.errors import (
     AgentSessionNotFoundError,
     InvalidScreenshotError,
+    LimitedSession,
     LiveLimitError,
     LogFullError,
     MessageTooLargeError,
@@ -22,6 +26,19 @@ def test_names_limits_when_raised() -> None:
     assert "Resume" in str(LogFullError("s-1"))
     assert MessageTooLargeError(size=70_000, limit=65_536).limit == 65_536
     assert StoreSequenceError("s-1", expected=3, got=5).expected == 3
+
+
+def test_keeps_sessions_when_live_limit_error_built() -> None:
+    open_ones = (
+        LimitedSession(id="s-1", title="Fix the build", status=AgentSessionStatus.RUNNING),
+        LimitedSession(id="s-2", title=None, status=AgentSessionStatus.WAITING_PERMISSION),
+    )
+
+    error = LiveLimitError(limit=2, sessions=open_ones)
+
+    assert (error.limit, error.sessions) == (2, open_ones)
+    assert LiveLimitError(limit=2).sessions == ()
+    assert asdict(open_ones[1]) == {"id": "s-2", "title": None, "status": "waiting_permission"}
 
 
 def test_names_reason_and_sizes_when_screenshot_refused() -> None:

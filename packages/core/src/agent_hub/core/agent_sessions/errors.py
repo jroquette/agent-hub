@@ -4,6 +4,10 @@ Messages name ids, limits and causes only: never conversation text, tool input o
 browser sent (privacy NFR).
 """
 
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from agent_hub.core.agent_sessions.agent_session import AgentSessionStatus
 from agent_hub.core.errors import AgentHubError
 from agent_hub.core.readmodels.read_ports import EntityNotFoundError
 
@@ -42,11 +46,22 @@ class SessionLiveError(SessionBusyError):
         )
 
 
-class LiveLimitError(AgentHubError):
-    """As many sessions as allowed are live; close one first (429)."""
+@dataclass(frozen=True)
+class LimitedSession:
+    """A live session the limit spared: busy or waiting for the owner (AC-11)."""
 
-    def __init__(self, *, limit: int) -> None:
+    id: str
+    title: str | None
+    status: AgentSessionStatus
+
+
+class LiveLimitError(AgentHubError):
+    """As many sessions as allowed are live, none of them free to end; close one first (429).
+    ``sessions`` lists the live local sessions, so the owner sees what to close."""
+
+    def __init__(self, *, limit: int, sessions: Sequence[LimitedSession] = ()) -> None:
         self.limit = limit
+        self.sessions = tuple(sessions)
         super().__init__(f"at most {limit} live agent sessions; close one to start another")
 
 
