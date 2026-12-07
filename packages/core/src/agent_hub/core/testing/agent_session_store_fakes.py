@@ -64,6 +64,7 @@ class InMemoryAgentSessionStore:
         *,
         project: str | None = None,
         status: AgentSessionStatus | None = None,
+        statuses: Collection[AgentSessionStatus] | None = None,
         kind: AgentSessionKind | None = None,
         wrote: str | None = None,
         limit: int = 200,
@@ -74,6 +75,7 @@ class InMemoryAgentSessionStore:
             for session in self._sessions.values()
             if (project is None or session.project == project)
             and (status is None or session.status == status)
+            and (statuses is None or session.status in statuses)
             and (kind is None or session.kind == kind)
             and (wrote is None or self._wrote(session.id, wrote))
         ]

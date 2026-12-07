@@ -118,6 +118,7 @@ class SqliteAgentSessionStore:
         *,
         project: str | None = None,
         status: AgentSessionStatus | None = None,
+        statuses: Collection[AgentSessionStatus] | None = None,
         kind: AgentSessionKind | None = None,
         wrote: str | None = None,
         limit: int = 200,
@@ -128,6 +129,9 @@ class SqliteAgentSessionStore:
             statement = statement.where(agent_sessions.c.project == project)
         if status is not None:
             statement = statement.where(agent_sessions.c.status == status.value)
+        if statuses is not None:
+            values = [each.value for each in statuses]
+            statement = statement.where(agent_sessions.c.status.in_(values))
         if kind is not None:
             statement = statement.where(agent_sessions.c.kind == kind)
         if wrote is not None:

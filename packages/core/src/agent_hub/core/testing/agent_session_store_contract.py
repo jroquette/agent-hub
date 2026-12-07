@@ -253,6 +253,27 @@ class AgentSessionStoreContract:
         _check(_ids(store.list(kind="cloud")) == [THIRD], "filtered by kind")
         _check(_ids(store.list(limit=1)) == [THIRD], "at most limit")
 
+    def test_lists_matching_rows_when_filtered_by_statuses(
+        self, agent_session_store: AgentSessionStore
+    ) -> None:
+        idle, running, ended = (
+            AgentSessionStatus.IDLE,
+            AgentSessionStatus.RUNNING,
+            AgentSessionStatus.ENDED,
+        )
+        store = agent_session_store
+        store.create(_session(FIRST, 0, status=idle))
+        store.create(_session(SECOND, 1, status=running))
+        store.create(_session(THIRD, 2, status=ended))
+
+        live = store.list(statuses={idle, running})
+        _check(_ids(live) == [SECOND, FIRST], f"any of the statuses, newest first: {live}")
+        _check(_ids(store.list(statuses=[ended])) == [THIRD], "one status")
+        _check(_ids(store.list(statuses=())) == [], "no status: no session")
+        both = store.list(status=running, statuses={idle, running})
+        _check(_ids(both) == [SECOND], f"with status, both filters hold: {both}")
+        _check(_ids(store.list(status=ended, statuses={idle})) == [], "disjoint: no session")
+
     def test_lists_only_writers_of_a_file_when_wrote_given(
         self, agent_session_store: AgentSessionStore
     ) -> None:
