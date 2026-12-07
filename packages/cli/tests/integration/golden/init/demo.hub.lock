@@ -480,7 +480,7 @@
     "plugin/hub-workflow/skills/feature/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "503c9d31794b820085d3f552904e03b8d90fb24cc02d0e271fe34b7a9301c096"
+      "sha256": "0da6a5cb5db0641a3e824b8933d36000089e498c63475beb2817dd95810fa8ab"
     },
     "plugin/hub-workflow/skills/fix/SKILL.md": {
       "executable": false,
@@ -500,7 +500,7 @@
     "plugin/hub-workflow/skills/incident/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "acf3c6ac45543eaf86562e46d705e0a40c9033f0ea9b4ed02ef678e7b31c454c"
+      "sha256": "4f59225c98787f77f34d248eb25c069ab41f448d90b93d21179f39c3318ff39f"
     },
     "plugin/hub-workflow/skills/kickoff/SKILL.md": {
       "executable": false,
@@ -510,7 +510,7 @@
     "plugin/hub-workflow/skills/learn/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "93fbebaa56c73ed4890a11d2aeab447ad4b93ea34acb69fd6cc513da05009926"
+      "sha256": "7e2c8774590cf9b36b8bbc596b202715ceea3a00999688e9e70648f45d080d8d"
     },
     "plugin/hub-workflow/skills/onboard/SKILL.md": {
       "executable": false,
@@ -560,7 +560,7 @@
     "plugin/hub-workflow/skills/release/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "e993e70d5c98dea4c30c90bd6d9094bf02bb8d1610756b19d51e5e7643c45693"
+      "sha256": "835c925683202b6978e260f340002639583cfd30c00ed7b5bd9ff70fd09ba24e"
     },
     "plugin/hub-workflow/skills/research/SKILL.md": {
       "executable": false,
@@ -590,7 +590,7 @@
     "plugin/hub-workflow/skills/test-strength/references/tools.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "efed13cdc04349eb00212dcfca34e3dce1d8590bff1bfbf189da0b487e965654"
+      "sha256": "8c5bf8a04f092ad2b021afc80e16ba69009fed8d2b65c9023721691a8f69a7ac"
     },
     "plugin/hub-workflow/skills/triage/SKILL.md": {
       "executable": false,
@@ -600,7 +600,7 @@
     "plugin/hub-workflow/skills/upgrade/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "876ab0d579a45ac5dcac05dec38fd21fbddfb694f31b232eb25ed4ac2e621020"
+      "sha256": "38007833e7f605b9bbfb863787cc69da30cf6ba03d2059d8f4cd314666ce4b86"
     },
     "plugin/hub-workflow/skills/ux-review/SKILL.md": {
       "executable": false,

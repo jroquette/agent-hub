@@ -27,7 +27,8 @@ target: brain/learnings/gotchas/<area>.md | <repo>/AGENTS.md | .claude/rules/<x>
 <one-paragraph learning + the fix/rule>
 ```
 
-Then stop. The user decides whether and where it lands.
+Then stop. The user decides whether and where it lands. Ask it with
+`AskUserQuestion` (a card in hub web, a picker in a terminal), not as chat text.
 
 ## personal
 
@@ -82,7 +83,9 @@ gate, and only then opens one hub PR with the approved changes.
    of `.agent-runs/workflows/<run>/records.jsonl` (the group and its proposed action) as an `AskUserQuestion` (a
    card in hub web, a picker in a terminal), not as chat text, that offers apply, drop or keep with an optional
    note, then pass on his answer with
-   `./hub workflow respond <run> --choice apply|drop|keep --text "<note>"` (never pick for him). An external note (provenance not `agent`,
+   `./hub workflow respond <run> --choice apply|drop|keep --text "<note>"` (never pick for him; `"<note>"` is
+   `"$(cat "<note file>")"`, his note written with the Write tool to a file, never typed into the command; without a
+   note, leave `--text` out). An external note (provenance not `agent`,
    `agent-from-code` or `human`) is always its own decision. Nothing lands until he merges the hub PR the run opens.
 
 If `./hub workflow list` has no `inbox` workflow (an older platform pin), say so and review `brain/_inbox/` by hand

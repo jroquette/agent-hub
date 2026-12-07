@@ -71,6 +71,7 @@ DECISIONS = {
     "incident": {
         "evidence": "a data read the user has not granted: ask the user",
         "mitigation": "**Gate: the user approves the mitigation**",
+        "mitigation by hand": "the user approves any mitigation",
     },
     "adr": {
         "question": "one question at a time here in the main session",
@@ -87,6 +88,7 @@ DECISIONS = {
     },
     "learn": {
         "inbox group": "Each group is the owner's to decide, never yourself",
+        "lands": "The user decides whether and where it lands",
     },
     "onboard": {
         "missing values": "Ask only what `hub.json` lacks and the repos cannot tell",
@@ -168,6 +170,17 @@ def test_skills_ask_decisions_on_cards_when_rendered(
     rendered: dict[str, str], skill: str, phrase: str
 ) -> None:
     holding = [p for p in _paragraphs(rendered[SKILL.format(skill)]) if phrase in p]
+
+    assert len(holding) == 1, holding
+    assert "`AskUserQuestion`" in holding[0]
+    assert "not as chat text" in holding[0]
+
+
+def test_test_strength_asks_for_a_mutation_tool_on_a_card_when_rendered(
+    rendered: dict[str, str],
+) -> None:
+    tools = rendered["plugin/hub-workflow/skills/test-strength/references/tools.md"]
+    holding = [p for p in _paragraphs(tools) if "Otherwise stop and ask" in p]
 
     assert len(holding) == 1, holding
     assert "`AskUserQuestion`" in holding[0]
