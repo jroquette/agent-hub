@@ -1,5 +1,6 @@
 """``InMemoryAgentSessionStore``: the ``AgentSessionStore`` port over dictionaries."""
 
+import itertools
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Unpack
@@ -96,14 +97,16 @@ class InMemoryAgentSessionStore:
         limit: int = 200,
         kinds: Collection[RecordKind] | None = None,
     ) -> tuple[LogRecord, ...]:
-        """Records after ``after``, in ``seq`` order (of ``kinds`` only, when given)."""
+        """Records after ``after``, in ``seq`` order (of ``kinds`` only, when given); the log is
+        gap-free from 1, so the record at index ``after`` is the first one read."""
         self.get(agent_session_id)
-        later = [
-            record
-            for record in self._records[agent_session_id]
-            if record.seq > after and (kinds is None or record.kind in kinds)
-        ]
-        return tuple(later[:limit])
+        log = self._records[agent_session_id]
+        later = (
+            log[index]
+            for index in range(max(after, 0), len(log))
+            if kinds is None or log[index].kind in kinds
+        )
+        return tuple(itertools.islice(later, max(limit, 0)))
 
     def link_of(self, project: str, claude_session_id: str) -> str | None:
         """The newest session of ``project`` driving that Claude session."""

@@ -60,6 +60,7 @@ from pydantic import JsonValue
 from agent_hub.core.agent_sessions import record_text, subscription
 from agent_hub.core.agent_sessions.agent_session import (
     MAX_REVIEW_TARGETS,
+    TERMINAL_STATUSES,
     AgentSession,
     AgentSessionList,
     AgentSessionStatus,
@@ -141,7 +142,14 @@ from agent_hub.core.agent_sessions.records import (
     StreamPosition,
     UserMessageBody,
 )
-from agent_hub.core.agent_sessions.reopen import before_of
+from agent_hub.core.agent_sessions.reopen import (
+    REOPEN_KINDS,
+    ReopenCandidate,
+    before_of,
+    open_requests,
+    reopen_candidate,
+    reopen_kind,
+)
 from agent_hub.core.agent_sessions.repo_changes import (
     MAX_REPOS,
     RepoChanges,
@@ -186,6 +194,13 @@ CLOSE_SECONDS: Final = 1.0
 DRAIN_SECONDS: Final = 1.0
 # The message of the ``by: server`` denial of a request still open when hub web stops cleanly.
 SERVER_STOPPED_MESSAGE: Final = "hub web went down"
+# The ``error`` record of a session that should reopen but whose log could not be read.
+UNREADABLE_LOG_MESSAGE: Final = "hub web could not reopen this session: its log could not be read"
+# Reading the sessions to reopen: the rows a crash left unfinished, at most how many rows of
+# each kind, and how many of a stopped log's last records tell whether it stays ended.
+_UNFINISHED: Final = frozenset(AgentSessionStatus) - TERMINAL_STATUSES
+_REOPEN_ROWS: Final = 1000
+_REOPEN_TAIL: Final = 20
 # Records the server writes while a session ends, and the driver's last ones: they use the
 # log's headroom (E12).
 _RESERVED_KINDS: Final = frozenset({"result", "exited"})
@@ -1141,6 +1156,78 @@ class AgentSessionControl:
             _, late = await asyncio.wait(pumps, timeout=DRAIN_SECONDS)
             for pump in late:
                 pump.cancel()
+
+    # Reopening after a restart (ADR 0071)
+
+    async def reopen_candidates(self) -> tuple[ReopenCandidate, ...]:
+        """The local sessions to reopen now that hub web runs again (A2): the rows a crash left
+        unfinished, and the rows a clean stop ended whose last record is its ``close``. Call it
+        before ``end_unfinished``. Each log is read ``REOPEN_KINDS`` only, a page at a time, up
+        to the log cap. A crash's requests with no decision are closed ``by: server``. A log
+        that cannot be read gets an ``error`` record and its session stays ended; the others
+        go on."""
+        return await asyncio.to_thread(self._reopen_candidates)
+
+    def _reopen_candidates(self) -> tuple[ReopenCandidate, ...]:
+        unfinished = self._store.list(statuses=_UNFINISHED, kind="local", limit=_REOPEN_ROWS)
+        stopped = self._store.list(
+            status=AgentSessionStatus.ENDED, kind="local", limit=_REOPEN_ROWS
+        )
+        candidates: list[ReopenCandidate] = []
+        for row in (*unfinished, *stopped):
+            if row.status == AgentSessionStatus.ENDED and (
+                row.end_reason != EndReason.SERVER_STOPPED or self._stays_ended(row)
+            ):
+                continue
+            try:
+                candidate = self._reopen_candidate(row)
+            except Exception:  # noqa: BLE001 -- one unreadable log never stops the others
+                with contextlib.suppress(Exception):
+                    self._append_offline(row.id, "error", {"message": UNREADABLE_LOG_MESSAGE})
+                continue
+            if candidate is not None:
+                candidates.append(candidate)
+        return tuple(candidates)
+
+    def _stays_ended(self, row: AgentSession) -> bool:
+        """Whether a row a clean stop ended stays ended, told from its log's last records: its
+        last ``REOPEN_KINDS`` record is not a ``close``, or that ``close`` says ``idle``."""
+        tail = self._store.records(
+            row.id,
+            after=max(row.last_seq - _REOPEN_TAIL, 0),
+            limit=_REOPEN_TAIL,
+            kinds=REOPEN_KINDS,
+        )
+        return bool(tail) and (tail[-1].kind != "close" or reopen_kind(row.status, tail) is None)
+
+    def _reopen_candidate(self, row: AgentSession) -> ReopenCandidate | None:
+        records: list[LogRecord] = []
+        after = 0
+        while len(records) < self._limits.log_records and (
+            page := self._store.records(row.id, after=after, limit=_BUDGET_PAGE, kinds=REOPEN_KINDS)
+        ):
+            records.extend(page)
+            after = page[-1].seq
+        last = self._store.records(row.id, after=max(row.last_seq - 1, 0), limit=1)
+        candidate = reopen_candidate(row, records, last_at=last[-1].at if last else row.updated_at)
+        if row.status not in TERMINAL_STATUSES:  # a crash: no one can answer them now
+            for request_id in open_requests(records):
+                body = PermissionDecisionBody(
+                    request_id=request_id, decision="deny", message=SERVER_STOPPED_MESSAGE
+                ).as_body()
+                self._append_offline(row.id, "permission.decision", body)
+        return candidate
+
+    def _append_offline(
+        self, agent_session_id: str, kind: RecordKind, body: dict[str, JsonValue]
+    ) -> None:
+        """Append a ``by: server`` record to a session that is not live, redacted, after the
+        stored row's ``last_seq``."""
+        stored = self._store.get(agent_session_id)
+        raw = LogRecord(
+            seq=stored.last_seq + 1, at=self._clock(), kind=kind, by="server", body=body
+        )
+        self._store.append(agent_session_id, [record_text.redacted(raw, self._limits)])
 
     # Starting
 

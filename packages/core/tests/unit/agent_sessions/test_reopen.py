@@ -1,4 +1,5 @@
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 
 import pytest
@@ -10,6 +11,8 @@ from agent_hub.core.agent_sessions.errors import SessionTerminalError
 from agent_hub.core.agent_sessions.records import Before, LogRecord, RecordBy, RecordKind
 from agent_hub.core.agent_sessions.reopen import before_of, lost_call, reopen_kind
 from agent_hub.core.testing.agent_session_rig import Rig
+from agent_hub.core.testing.agent_session_store_fakes import InMemoryAgentSessionStore
+from agent_hub.core.testing.read_model_builders import an_agent_session
 from agent_hub.core.testing.session_driver_fakes import Hold
 
 type MakeRig = Callable[..., Rig]
@@ -181,3 +184,138 @@ def test_lost_call_is_none_when_every_call_has_result() -> None:
     records = _log(_call("t-1"), _result("t-1"), _call("t-2"), _result("t-2"))
 
     assert lost_call(records) is None
+
+
+WAITING = AgentSessionStatus.WAITING_PERMISSION
+CRASHED_AT = datetime(2026, 12, 6, 17, 41, tzinfo=UTC)
+UNREADABLE = "hub web could not reopen this session: its log could not be read"
+
+
+def _stored(
+    store: InMemoryAgentSessionStore, session_id: str, status: AgentSessionStatus, *entries: Entry
+) -> None:
+    store.create(an_agent_session(id=session_id, status=status, last_seq=0))
+    records = _log(*entries)
+    if records:
+        last = records[-1].model_copy(update={"at": CRASHED_AT})
+        store.append(session_id, (*records[:-1], last))
+
+
+def _decisions(store: InMemoryAgentSessionStore, session_id: str) -> list[tuple[str, object]]:
+    return [
+        (r.by, r.body)
+        for r in InMemoryAgentSessionStore.records(store, session_id, limit=100)
+        if r.kind == "permission.decision"
+    ]
+
+
+@pytest.mark.anyio
+async def test_reopen_after_crash_when_busy_or_waiting(make_rig: MakeRig) -> None:
+    store = InMemoryAgentSessionStore()
+    _stored(store, "s-run", RUNNING, _message("web"), _call("t-1"), ("text", "driver", {}))
+    _stored(store, "s-wait", WAITING, _message("web"), _ask("req-1"))
+    _stored(store, "s-task", AgentSessionStatus.IDLE, _message("web"), _task("running"))
+    rig = make_rig(store=store)
+
+    candidates = {c.session.id: c for c in await rig.control.reopen_candidates()}
+
+    assert {i: (c.kind, c.at) for i, c in candidates.items()} == {
+        "s-run": ("busy", CRASHED_AT),
+        "s-wait": ("waiting", CRASHED_AT),
+        "s-task": ("busy", CRASHED_AT),
+    }
+    lost, waiting_on = candidates["s-run"].lost, candidates["s-wait"].waiting_on
+    assert (lost and lost.body["tool_use_id"], waiting_on and waiting_on.body["request_id"]) == (
+        "t-1",
+        "req-1",
+    )
+    assert _decisions(store, "s-wait") == [
+        ("server", {"request_id": "req-1", "decision": "deny", "message": "hub web went down"})
+    ]
+
+
+@pytest.mark.anyio
+async def test_reopen_after_stop_when_close_says_busy_or_waiting(make_rig: MakeRig) -> None:
+    rig = make_rig(
+        replies={
+            "Ask first.": (ASK, TextBlock(block=0, text="done")),
+            "Work.": (TextBlock(block=0, text="working"), Hold()),
+        }
+    )
+    waiting = await rig.create("Ask first.")
+    await rig.until_status(waiting.id, "waiting_permission")
+    busy = await rig.create("Work.")
+    await rig.until(lambda: "text" in rig.kinds(busy.id))
+    await rig.create()
+    await rig.control.shutdown()
+
+    candidates = await rig.control.reopen_candidates()
+
+    closes = {
+        i: next(r.at for r in rig.records(i) if r.kind == "close") for i in (waiting.id, busy.id)
+    }
+    assert {(c.session.id, c.kind, c.at) for c in candidates} == {
+        (waiting.id, "waiting", closes[waiting.id]),
+        (busy.id, "busy", closes[busy.id]),
+    }
+
+
+@pytest.mark.anyio
+async def test_keeps_idle_session_ended_when_reopen_after_crash(make_rig: MakeRig) -> None:
+    store = InMemoryAgentSessionStore()
+    _stored(store, "s-idle", AgentSessionStatus.IDLE, _message("web"), _call("t-1"), _result("t-1"))
+    rig = make_rig(store=store)
+
+    candidates = await rig.control.reopen_candidates()
+
+    assert (candidates, store.get("s-idle").last_seq) == ((), 3)
+
+
+class _UnreadableStore(InMemoryAgentSessionStore):
+    def records(
+        self,
+        agent_session_id: str,
+        *,
+        after: int = 0,
+        limit: int = 200,
+        kinds: Collection[RecordKind] | None = None,
+    ) -> tuple[LogRecord, ...]:
+        if agent_session_id == "s-bad":
+            msg = "the log is corrupt"
+            raise OSError(msg)
+        return super().records(agent_session_id, after=after, limit=limit, kinds=kinds)
+
+
+@pytest.mark.anyio
+async def test_leaves_session_ended_when_unreadable_log(make_rig: MakeRig) -> None:
+    store = _UnreadableStore()
+    _stored(store, "s-bad", RUNNING, _message("web"), _task("running"))
+    _stored(store, "s-ok", RUNNING, _message("web"), _task("running"))
+    rig = make_rig(store=store)
+
+    candidates = await rig.control.reopen_candidates()
+
+    last = InMemoryAgentSessionStore.records(store, "s-bad", limit=100)[-1]
+    assert [c.session.id for c in candidates] == ["s-ok"]
+    assert (last.kind, last.by, last.body) == ("error", "server", {"message": UNREADABLE})
+
+
+FULL_LOG = 50_000
+
+
+@pytest.mark.anyio
+async def test_reads_candidates_within_budget_when_logs_full(make_rig: MakeRig) -> None:
+    pairs = [entry for n in range(FULL_LOG // 2) for entry in (_call(f"t-{n}"), _result(f"t-{n}"))]
+    records = _log(*pairs[:-1], _ask("req-1"))
+    store = InMemoryAgentSessionStore()
+    for n in range(4):
+        store.create(an_agent_session(id=f"s-{n}", status=RUNNING, last_seq=0))
+        store.append(f"s-{n}", records)
+    rig = make_rig(store=store)
+
+    started = time.process_time()
+    candidates = await rig.control.reopen_candidates()
+    spent = time.process_time() - started
+
+    assert [c.kind for c in candidates] == ["waiting"] * 4
+    assert spent <= 2.0

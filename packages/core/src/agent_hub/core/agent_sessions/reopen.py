@@ -1,13 +1,71 @@
 """Sessions that reopen after ``hub web`` restarts (ADR 0071): what each one was doing."""
 
 from collections.abc import Sequence
-from typing import Literal
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Final, Literal
 
-from agent_hub.core.agent_sessions.agent_session import AgentSessionStatus
-from agent_hub.core.agent_sessions.records import Before, LogRecord
+from agent_hub.core.agent_sessions.agent_session import (
+    TERMINAL_STATUSES,
+    AgentSession,
+    AgentSessionStatus,
+)
+from agent_hub.core.agent_sessions.records import Before, LogRecord, RecordKind
 
 type ReopenKind = Literal["waiting", "busy"]
 """Why a session reopens: ``waiting`` for the owner on a request, or ``busy`` at work."""
+
+# The records read to tell whether a session reopens, and what it lost (the bounds of ADR 0071).
+REOPEN_KINDS: Final[frozenset[RecordKind]] = frozenset(
+    {
+        "permission.request",
+        "permission.decision",
+        "task",
+        "tool.call",
+        "tool.result",
+        "close",
+        "user.message",
+        "error",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReopenCandidate:
+    """A session to reopen after a restart: ``kind`` says why, ``at`` when hub web went down
+    (P12), ``lost`` the tool call that got no result, ``waiting_on`` the request the owner
+    did not answer."""
+
+    session: AgentSession
+    kind: ReopenKind
+    at: datetime
+    lost: LogRecord | None
+    waiting_on: LogRecord | None
+
+
+def reopen_candidate(
+    session: AgentSession, records: Sequence[LogRecord], *, last_at: datetime
+) -> ReopenCandidate | None:
+    """The candidate a session is, from its ``REOPEN_KINDS`` records, or None.
+
+    An ended row counts only when its last record is a ``close`` (a clean stop): ``at`` is
+    that record's time; else (a crash) ``at`` is ``last_at``, the log's last record's time.
+    ``lost`` and ``waiting_on`` are read from the last run alone (the records since the close
+    before it)."""
+    stopped = bool(records) and records[-1].kind == "close"
+    if session.status in TERMINAL_STATUSES and not stopped:
+        return None
+    kind = reopen_kind(session.status, records)
+    if kind is None:
+        return None
+    run = _last_run(records)
+    return ReopenCandidate(
+        session=session,
+        kind=kind,
+        at=records[-1].at if stopped else last_at,
+        lost=lost_call(run),
+        waiting_on=_unanswered(run) if kind == "waiting" else None,
+    )
 
 
 def before_of(*, requests: bool, turns: int, tasks: bool) -> Before:
@@ -39,7 +97,7 @@ def reopen_kind(row_status: AgentSessionStatus, records: Sequence[LogRecord]) ->
     tail = _after_last_close(records)
     if any(r.by == "server" and r.kind in ("user.message", "error") for r in tail):
         return None
-    if row_status == AgentSessionStatus.WAITING_PERMISSION or _open_requests(tail):
+    if row_status == AgentSessionStatus.WAITING_PERMISSION or open_requests(tail):
         return "waiting"
     if row_status == AgentSessionStatus.RUNNING or _open_tasks(tail):
         return "busy"
@@ -64,10 +122,39 @@ def _after_last_close(records: Sequence[LogRecord]) -> Sequence[LogRecord]:
     return records[closes[-1] + 1 :] if closes else records
 
 
-def _open_requests(records: Sequence[LogRecord]) -> bool:
+def _last_run(records: Sequence[LogRecord]) -> Sequence[LogRecord]:
+    """The records since the ``close`` before the last run, without a ``close`` ending it."""
+    end = len(records) - 1 if records and records[-1].kind == "close" else len(records)
+    start = next((i + 1 for i in range(end - 1, -1, -1) if records[i].kind == "close"), 0)
+    return records[start:end]
+
+
+def _unanswered(records: Sequence[LogRecord]) -> LogRecord | None:
+    """The last request no one answered: no decision, or one by the server as it went down."""
+    answered = {
+        r.body.get("request_id")
+        for r in records
+        if r.kind == "permission.decision" and r.by != "server"
+    }
+    return next(
+        (
+            r
+            for r in reversed(records)
+            if r.kind == "permission.request" and r.body.get("request_id") not in answered
+        ),
+        None,
+    )
+
+
+def open_requests(records: Sequence[LogRecord]) -> tuple[str, ...]:
+    """The ids of the requests with no decision, in order."""
     decided = {r.body.get("request_id") for r in records if r.kind == "permission.decision"}
-    return any(
-        r.kind == "permission.request" and r.body.get("request_id") not in decided for r in records
+    return tuple(
+        request_id
+        for r in records
+        if r.kind == "permission.request"
+        and isinstance(request_id := r.body.get("request_id"), str)
+        and request_id not in decided
     )
 
 
