@@ -12,7 +12,8 @@ A read-only bridge (``allowed``, ADR 0046) denies at once, never parks, a reques
 outside its set, with ``READ_ONLY_DENIED``: the browser is never asked to widen such a session.
 
 ``deny_all`` answers every parked request (interrupt, close); after ``close`` new requests are
-denied at once. When the CLI cancels a request, it is forgotten.
+denied at once. When the CLI cancels a request no one answered yet, it is forgotten and a
+``PermissionClosed`` tells control it is over (P5).
 """
 
 import asyncio
@@ -34,6 +35,7 @@ from agent_hub.core.agent_sessions.driver import (
     Deny,
     DriverAnswer,
     DriverEvent,
+    PermissionClosed,
     PermissionRequest,
     PermissionSuggestion,
     RequestKind,
@@ -112,6 +114,10 @@ class PermissionBridge:
                 )
             )
             answer = await future
+        except asyncio.CancelledError:
+            if request_id not in self._answered:
+                self._emit(PermissionClosed(request_id=request_id))
+            raise
         finally:
             self._pending.pop(request_id, None)
         return _sdk_result(answer)
