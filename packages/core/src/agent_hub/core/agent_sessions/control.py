@@ -141,6 +141,7 @@ from agent_hub.core.agent_sessions.records import (
     StreamPosition,
     UserMessageBody,
 )
+from agent_hub.core.agent_sessions.reopen import before_of
 from agent_hub.core.agent_sessions.repo_changes import (
     MAX_REPOS,
     RepoChanges,
@@ -288,15 +289,6 @@ async def _tool_call_record(call: ToolCall) -> dict[str, JsonValue]:
     if _diff_input_bytes(call) > OFF_LOOP_BYTES:
         return await asyncio.to_thread(_tool_call_body, call)
     return _tool_call_body(call)
-
-
-def _before(live: LiveSession) -> Before:
-    """What a live session is doing, read before its end pops the requests."""
-    if live.requests:
-        return "waiting"
-    if live.state.turns > 0 or live.tasks:
-        return "busy"
-    return "idle"
 
 
 async def _bounded(step: Awaitable[None], seconds: float) -> None:
@@ -1129,7 +1121,16 @@ class AgentSessionControl:
         self._stopping = True
         lives = list(self._live.values())
         ends = [
-            self._ending(live, EndReason.SERVER_STOPPED, by="server", before=_before(live))
+            self._ending(
+                live,
+                EndReason.SERVER_STOPPED,
+                by="server",
+                before=before_of(
+                    requests=bool(live.requests),
+                    turns=live.state.turns,
+                    tasks=bool(live.tasks),
+                ),
+            )
             for live in lives
         ]
         await asyncio.gather(*ends, return_exceptions=True)
