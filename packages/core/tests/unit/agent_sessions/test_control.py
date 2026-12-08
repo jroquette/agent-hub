@@ -1241,11 +1241,14 @@ SPAWN = "Spawn a subagent."
 SPAWN_TWO = "Spawn two subagents."
 OWN_ASK = "Ask in the turn."
 CANCEL = "Cancel the subagent."
+SPAWN_WORKING = "Spawn a subagent that runs its tool."
+SUBAGENT_RAN = ToolResult(tool_use_id="toolu_agent", content="ok")
 REQUEST_REPLIES: dict[str, Turn] = {
     SPAWN: (BackgroundRequest(SUBAGENT), TextBlock(block=0, text="spawned")),
     SPAWN_TWO: (BackgroundRequest(SUBAGENT), BackgroundRequest(OTHER)),
     OWN_ASK: (SUBAGENT, TextBlock(block=0, text="done")),
     CANCEL: (PermissionClosed(request_id=SUBAGENT.request_id),),
+    SPAWN_WORKING: (BackgroundRequest(SUBAGENT, then=(SUBAGENT_RAN,)),),
 }
 
 
@@ -1284,6 +1287,24 @@ async def test_answers_subagent_request_after_turn_end_when_turn_ended_first(
     assert answered.status == AgentSessionStatus.IDLE
     assert rig.driver.answers == {SUBAGENT.request_id: Allow()}
     assert _decisions(rig) == [("web", "allow")]
+
+
+async def test_stays_idle_when_subagent_runs_tool_after_turn_end(make_rig: MakeRig) -> None:
+    # Answered after its turn ended, the subagent runs its tool with no ``result`` behind it (as
+    # the stub CLI and the driver contract play it): that activity opens no turn, so the session
+    # stays idle and can still idle out, freeing its slot under the limit.
+    rig = await _open_after_turn_end(make_rig, SPAWN_WORKING, limits=SessionLimits(idle_seconds=2))
+    session_id = rig.created[0].id
+
+    await rig.control.answer(session_id, SUBAGENT.request_id, PermissionDecision(decision="allow"))
+    await rig.until(lambda: "tool.result" in rig.kinds(session_id))
+    after = await rig.control.snapshot(session_id)
+    await rig.control.sweep(rig.clock.advance(2))
+    ended = await rig.until_status(session_id, "ended")
+
+    assert after.status == AgentSessionStatus.IDLE
+    assert rig.kinds(session_id).count("result") == 1
+    assert ended.end_reason == EndReason.IDLE_TIMEOUT
 
 
 async def _answer(rig: Rig, session_id: str) -> None:
