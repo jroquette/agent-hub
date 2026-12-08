@@ -10,7 +10,7 @@ Paths below are relative to the hub (the directory with `hub.json`); repos are i
 A property test states what holds for every valid input and lets the library search for a counterexample. It pays off only where the code claims such a property; elsewhere example tests are the right tool.
 Step types: `script` (commands, no judgement), `agent` (reasoning in the session), `gate` (the user decides).
 
-1. `script` **Scope**: read the target, its types and docstrings, its callers (`rg` the repo) and its existing tests. Find the repo's property library in its dependency files. **Stop** and ask when there is none: adding the library is the user's decision.
+1. `script` **Scope**: read the target, its types and docstrings, its callers (`rg` the repo) and its existing tests. Find the repo's property library in its dependency files. **Stop** and ask when there is none: adding the library is the user's decision, asked with `AskUserQuestion` (a card in hub web, a picker in a terminal), not as chat text.
 2. `agent` **Claims**: list what the code says it guarantees, each with its source, in this order of authority: an external spec or format, the types, the docstrings, the existing tests, the name. Test only claims the code makes; an assumed claim becomes a question for the user.
 3. `agent` **Properties**: for each claim, the strongest property it supports, weakest to strongest: no crash on valid input → output type and shape → an invariant (sorted, bounded, unique) → idempotence (`f(f(x)) == f(x)`) → round trip (`decode(encode(x)) == x`) or agreement with a simpler trusted oracle.
    Reject a **tautology** (the test recomputes the implementation: `add(a, b) == a + b`) and a property any output satisfies.

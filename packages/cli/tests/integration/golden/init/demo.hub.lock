@@ -450,37 +450,37 @@
     "plugin/hub-workflow/skills/adr/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "afec52fe17403d88df0d191aa17126513788d3f09b468fe2139279e9d60a8324"
+      "sha256": "4126cf47e34b44e83bcb59112ce7d831af8b99829dad0f55aec64405f8bd2ff6"
     },
     "plugin/hub-workflow/skills/change/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "4cbac236b02baf02524227b8efe97b44d4f4d6efa7a877a38cb34fb3aeabbcb6"
+      "sha256": "d4a7ff3829acb20f6b77042677fb17044381e3bbefd3f18b12efac2d739e8b11"
     },
     "plugin/hub-workflow/skills/context-audit/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "212e2c3719000cb2a6a8789da569f21da9da703eaf42f194bd5ea8584b38129d"
+      "sha256": "26dbf56904bedb4d5aa652e24f6e79bc2e91c3c11fb1f3724eb55534577ebdc9"
     },
     "plugin/hub-workflow/skills/create-plan/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "2394ff2c387a82e4c0ec5a680f5693b16d377c53b5299b094b60eff433ad7402"
+      "sha256": "ee4c49dfcd758a328588db10a524330022eed71f8fe8b437130d7f506322e756"
     },
     "plugin/hub-workflow/skills/deliver/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "72c73864cb083c5f77060f248bd85960d0e702ca749e4be710c0bd391976216c"
+      "sha256": "c2980ca23ba29fe61754c26cfa00b5c2421cbe78b4b8537ea1f00075a2292926"
     },
     "plugin/hub-workflow/skills/design-fit/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "75d43e9fe6a05a8d803c441ad2345d115a21a9aea1aed0a1e16bbd7f458c1c5e"
+      "sha256": "90fc2d32aa7d25155031edda68ee6a93276e0588e5da74c55446b12064f4f3e5"
     },
     "plugin/hub-workflow/skills/feature/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "2c18596410fbfade7bad231f9320aefac97bc63bd3c51445b18410087ef042a9"
+      "sha256": "0da6a5cb5db0641a3e824b8933d36000089e498c63475beb2817dd95810fa8ab"
     },
     "plugin/hub-workflow/skills/fix/SKILL.md": {
       "executable": false,
@@ -490,32 +490,32 @@
     "plugin/hub-workflow/skills/handoff/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "c83c4f72d7e4a541d99b49912b63dc64c7587db9f4c05c0506517732ecad8019"
+      "sha256": "aee75f8a364b1909346decb525c13870a7bdb91dd92b131fa154003bc50e4bae"
     },
     "plugin/hub-workflow/skills/implement/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "c2b9ca576e55110c32f56c4ee5a7c53553da922246fa80cfdeb619adc0adedf2"
+      "sha256": "f0ac5989b84e3d9da096c3f670401e05473ce87f360e7b9528a318400a74e52e"
     },
     "plugin/hub-workflow/skills/incident/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "6420d21169ad6719cde1ef994b6b2415652c9b0aa62b322a6c2f09bf5f74f333"
+      "sha256": "4f59225c98787f77f34d248eb25c069ab41f448d90b93d21179f39c3318ff39f"
     },
     "plugin/hub-workflow/skills/kickoff/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "6b45dd6d17a0f3b38e220f86408722eaf34085c2063aadff7902780e10745ec9"
+      "sha256": "d25eb261636e906caf70951e191a279040551275c63b53f771e96ee15db00028"
     },
     "plugin/hub-workflow/skills/learn/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "880744fd3eaadc1904805975995cb376199ae915e2f00b3d5a1e15e41125d7a3"
+      "sha256": "7e2c8774590cf9b36b8bbc596b202715ceea3a00999688e9e70648f45d080d8d"
     },
     "plugin/hub-workflow/skills/onboard/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "76d0c0bd50b004d8a28b5500da46ff83d4af9733e8b6ab08c451702ea3497725"
+      "sha256": "16ce4802c728fc1b355d2719244b4eb02c783353489a114d6f00ecdd13a4d671"
     },
     "plugin/hub-workflow/skills/onboard/reference.md": {
       "executable": false,
@@ -525,7 +525,7 @@
     "plugin/hub-workflow/skills/overengineering-review/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "7de3c2c5ae72883355b1db6e8f429a40d8b6511fd315e935bf6e2994c71ddd43"
+      "sha256": "b1db40498ea0b1148b028d823e77e40b5ff8f0a68fc09998940fffef694a3bc3"
     },
     "plugin/hub-workflow/skills/overengineering-review/references/patterns.md": {
       "executable": false,
@@ -540,12 +540,12 @@
     "plugin/hub-workflow/skills/premortem/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "e7cfcaffb2c37f80a0a52bbaff8bb52d5a38ccb70598a610edf23b48c9188373"
+      "sha256": "8df7316c983a01965a3a0932a0323fb3430acee54ed10a093852b75e3d5b7560"
     },
     "plugin/hub-workflow/skills/property-based-testing/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "3fe69ff44e4071a7f1909b1980189b96b4df4e5bc3fe53f99f1232f85b6951de"
+      "sha256": "62cac4807233cd93c0ca5b6366c46cb0a8f58a26d0bf25f2d0374e58eafeb966"
     },
     "plugin/hub-workflow/skills/recall/SKILL.md": {
       "executable": false,
@@ -555,12 +555,12 @@
     "plugin/hub-workflow/skills/refactor/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "d212e460f61391904405006079c4b460b6171b503909006c54dacaa762ee1cf0"
+      "sha256": "211d7df28046f698b7342bbf348742535140bf09989ca08c28428c49da9f8f92"
     },
     "plugin/hub-workflow/skills/release/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "86a5919b97f857d21ffdd0937f7d048edce4b47f9bb40773ab71c258640fb378"
+      "sha256": "835c925683202b6978e260f340002639583cfd30c00ed7b5bd9ff70fd09ba24e"
     },
     "plugin/hub-workflow/skills/research/SKILL.md": {
       "executable": false,
@@ -570,12 +570,12 @@
     "plugin/hub-workflow/skills/retro/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "1efe68e4c5f9baad379fe041cde531bb8c9107ccb37bac15088b5942e12a6508"
+      "sha256": "2216ee2cb78db9b815ba63340b543d20b1064fd2d146570c054db101c41f3b68"
     },
     "plugin/hub-workflow/skills/review/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "52fcb3ccfa64f37acc079589ca10f8619a86e2886c6de7dbdcf5bd58c99e719f"
+      "sha256": "3e356589f1352ca4984adf052539178adf8016771b9b3c2bebb55b2e11b374f3"
     },
     "plugin/hub-workflow/skills/summarize/SKILL.md": {
       "executable": false,
@@ -585,27 +585,27 @@
     "plugin/hub-workflow/skills/test-strength/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "c581758ae621326c8b668af74b55ee3702f68a53839f555b5e16b6f396b9bbad"
+      "sha256": "12ae150dd611031e55b535cc1e6adb574334fadcf8a2075f149cb8c8220cd2f2"
     },
     "plugin/hub-workflow/skills/test-strength/references/tools.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "efed13cdc04349eb00212dcfca34e3dce1d8590bff1bfbf189da0b487e965654"
+      "sha256": "8c5bf8a04f092ad2b021afc80e16ba69009fed8d2b65c9023721691a8f69a7ac"
     },
     "plugin/hub-workflow/skills/triage/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "e62e3a46e8e1bc7fd7fdc760348e8cae2237842ec19158b12477233eecabd7b1"
+      "sha256": "28b8781aace8641c70ca5d3515b3efbb0b4dd7797f250734d2dc038d979feb5e"
     },
     "plugin/hub-workflow/skills/upgrade/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "d75730b20980618bfcf1f63ea596a33e6ac2ed6cbafb0c6bb27ae5947ef822d1"
+      "sha256": "38007833e7f605b9bbfb863787cc69da30cf6ba03d2059d8f4cd314666ce4b86"
     },
     "plugin/hub-workflow/skills/ux-review/SKILL.md": {
       "executable": false,
       "ownership": "managed",
-      "sha256": "ed5748e9dbb6888a9885da54e990079348a85a1d425721256ff8a94843f9a52c"
+      "sha256": "6f844d0ebffbcc0f270e72f00b8464375bb6c03363da2f9b7616d48059435d15"
     },
     "plugin/hub-workflow/skills/ux-review/references/checklist.md": {
       "executable": false,
