@@ -362,6 +362,8 @@ AUTO_MODE_SUFFIX = (
     " (denied in auto mode, which never stops to confirm: take another way, or ask the user to"
     " switch the session out of auto mode to approve it)"
 )
+# Set to "1" in every session hub web drives: in auto, a guard ask stays an ask (in_auto_mode).
+WEB_SESSION_VARIABLE = "AGENT_HUB_WEB_SESSION"
 
 
 def _str(value: object) -> str:
@@ -2653,12 +2655,18 @@ def record(hook: dict, decision: dict) -> None:
         pass
 
 
-def in_auto_mode(verdict: tuple[str, str], data: dict) -> tuple[str, str]:
+def in_auto_mode(verdict: tuple[str, str], data: dict, environ: dict) -> tuple[str, str]:
     """An ``ask`` in a session running Claude Code's ``auto`` mode becomes a ``deny`` with the same
     reason: a hook's ask forces a prompt in every mode, so the user would be stopped for a call
-    nobody chose to confirm. The agent reads the reason and takes another way instead."""
+    nobody chose to confirm. The agent reads the reason and takes another way instead.
+
+    A session ``hub web`` drives (``AGENT_HUB_WEB_SESSION`` is exactly ``1``) keeps the ask: there
+    it reaches the owner as a card, who is asked anyway (ADR 0070). The marker only keeps an ask an
+    ask; a deny stays a deny and nothing becomes an allow."""
     decision, reason = verdict
     if decision == "ask" and data.get("permission_mode") == "auto":
+        if environ.get(WEB_SESSION_VARIABLE) == "1":
+            return verdict
         return "deny", reason + AUTO_MODE_SUFFIX
     return verdict
 
@@ -2666,7 +2674,7 @@ def in_auto_mode(verdict: tuple[str, str], data: dict) -> tuple[str, str]:
 def _print_verdict(data: dict, verdict: tuple[str, str]) -> tuple[dict, dict]:
     """Print the verdict as the hook's output; return the hook input and the decision to record.
     The decision is built first, so nothing after the print can fail and print a second value."""
-    decision, reason = in_auto_mode(verdict, data)
+    decision, reason = in_auto_mode(verdict, data, dict(os.environ))
     try:
         rule = rule_of(reason)
     except Exception:  # the rule id only labels the record: it never changes or follows the verdict
