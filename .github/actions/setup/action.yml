@@ -1,7 +1,7 @@
 # The toolchain one CI job needs, so every job sets it up the same way (ci.yml). Python and the
 # workspace by default; each job turns on only the extras its make targets read.
 name: setup
-description: uv, Python 3.14 and the workspace from uv.lock; optionally Python 3.9, Node and Chromium
+description: uv, Python 3.14 and the workspace from uv.lock; optionally Python 3.9, Node, Chromium and the claude sandbox
 
 inputs:
   python:
@@ -15,6 +15,9 @@ inputs:
     default: "false"
   chromium:
     description: install Chromium for Playwright (needs node)
+    default: "false"
+  sandbox:
+    description: install bubblewrap and socat, which the claude CLI's sandbox needs on Linux
     default: "false"
 
 runs:
@@ -71,3 +74,16 @@ runs:
       name: Install Chromium for Playwright
       shell: bash
       run: npx --prefix apps/web playwright install --with-deps chromium
+    # The claude CLI's sandbox (bwrap, socat) for the real-CLI tests; without them the CLI runs
+    # commands unsandboxed, so packages/claude_sessions/tests/integration/test_real_claude.py fails.
+    # Ubuntu 24.04's AppArmor may stop the user namespaces bwrap needs: lift that on the runner.
+    - if: inputs.sandbox == 'true'
+      name: Install the claude CLI's sandbox
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y bubblewrap socat
+        if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        fi
+        bwrap --ro-bind / / --unshare-all true

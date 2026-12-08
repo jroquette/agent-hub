@@ -84,6 +84,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           python39: "true"
+          sandbox: "true"
       - name: make test-suite test-suite-serial
         run: make test-suite test-suite-serial
       - uses: actions/upload-artifact@v7
@@ -124,6 +125,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           python39: "true"
+          sandbox: "true"
       - name: make test-e2e-parallel
         run: make test-e2e-parallel
 

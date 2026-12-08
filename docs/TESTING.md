@@ -126,7 +126,9 @@ runs once (`test_imports_every_rendered_module_when_run_on_each_python`, `test_e
 `test_hooks_make_no_network_call.py` runs every rendered hook under the outbound probe and expects no call; the only
 call allowed is SessionStart's detached refresh running `uvx … hub brief --write-cache` (ADR 0055).
 `packages/cli/tests/integration/test_simple_commands_make_no_network_call.py` does the same for the simple `hub`
-commands. The hooks file gives each case its own `TMPDIR`, since some hooks keep state there. A characterization
+commands. `packages/claude_sessions/tests/integration/test_real_claude.py` runs the `claude` bundled in the SDK wheel
+against a fake Anthropic API (`agent_hub.claude_sessions.testing.fake_anthropic`); on Linux its sandbox test needs
+`bwrap` and `socat` (`apt install bubblewrap socat`), which CI's setup installs, and fails without them. The hooks file gives each case its own `TMPDIR`, since some hooks keep state there. A characterization
 case compares a hook's or script's exit code, stdout, stderr, files and calls to fake tools with
 `packages/generator/tests/integration/golden/<file>/<case>.golden`, stored byte-exact (`-text` in `.gitattributes`).
 The files are those under the case's root, less the harness's own `bin/`, `log/` and `state/` (the case's
