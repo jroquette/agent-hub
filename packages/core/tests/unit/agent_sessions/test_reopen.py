@@ -343,24 +343,47 @@ async def test_leaves_session_ended_when_unreadable_log(make_rig: MakeRig) -> No
 
 
 FULL_LOG = 50_000
+READ_PAGE = 1000
+
+
+class _CountingStore(InMemoryAgentSessionStore):
+    """Counts, per session, the ``records`` calls and the records they return."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads: dict[str, list[int]] = {}
+
+    def records(
+        self,
+        agent_session_id: str,
+        *,
+        after: int = 0,
+        limit: int = 200,
+        kinds: Collection[RecordKind] | None = None,
+    ) -> tuple[LogRecord, ...]:
+        page = super().records(agent_session_id, after=after, limit=limit, kinds=kinds)
+        self.reads.setdefault(agent_session_id, []).append(len(page))
+        return page
 
 
 @pytest.mark.anyio
 async def test_reads_candidates_within_budget_when_logs_full(make_rig: MakeRig) -> None:
     pairs = [entry for n in range(FULL_LOG // 2) for entry in (_call(f"t-{n}"), _result(f"t-{n}"))]
     records = _log(*pairs[:-1], _ask("req-1"))
-    store = InMemoryAgentSessionStore()
+    store = _CountingStore()
     for n in range(4):
         store.create(an_agent_session(id=f"s-{n}", status=RUNNING, last_seq=0))
         store.append(f"s-{n}", records)
     rig = make_rig(store=store)
 
-    started = time.process_time()
     candidates = await rig.control.reopen_candidates()
-    spent = time.process_time() - started
 
-    assert [c.kind for c in candidates] == ["waiting"] * 4
-    assert spent <= 2.0
+    assert [(c.session.id, c.kind) for c in candidates] == [
+        (f"s-{n}", "waiting") for n in (3, 2, 1, 0)
+    ]
+    assert {i: (len(reads), sum(reads)) for i, reads in store.reads.items()} == {
+        f"s-{n}": (FULL_LOG // READ_PAGE + 1, FULL_LOG + 1) for n in range(4)
+    }
 
 
 @pytest.fixture
