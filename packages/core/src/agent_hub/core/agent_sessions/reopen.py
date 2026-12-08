@@ -31,6 +31,9 @@ REOPEN_KINDS: Final[frozenset[RecordKind]] = frozenset(
 )
 # The start of the ``error`` record of a session that should reopen but cannot (D17).
 REOPEN_FAILED: Final = "hub web could not reopen this session: "
+# The most characters of the lost command or the request the went-down message names (as a
+# session title's limit).
+MAX_WENT_DOWN_DETAIL_CHARS: Final = 200
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,7 +141,8 @@ def went_down_message(
     kind: ReopenKind, at: datetime, *, lost: LogRecord | None, waiting_on: LogRecord | None
 ) -> str:
     """The message hub web sends a reopened session (AC-14, AC-15): when it went down, in the
-    local time zone, then the command it lost (busy) or the request to ask again (waiting)."""
+    local time zone, then the command it lost (busy) or the request to ask again (waiting),
+    each on one line and cut to ``MAX_WENT_DOWN_DETAIL_CHARS``."""
     went_down = f"hub web went down at {at.astimezone():%H:%M}"
     if kind == "waiting":
         summary = _body_text(waiting_on, "summary") or _body_text(waiting_on, "tool") or "none"
@@ -163,7 +167,11 @@ def _body_text(record: LogRecord | None, key: str) -> str:
 
 
 def _one_line(text: str) -> str:
-    return " ".join(line.strip() for line in text.splitlines() if line.strip())
+    """``text`` on one line, cut to ``MAX_WENT_DOWN_DETAIL_CHARS`` ending in ``…``."""
+    line = " ".join(part.strip() for part in text.splitlines() if part.strip())
+    if len(line) <= MAX_WENT_DOWN_DETAIL_CHARS:
+        return line
+    return line[: MAX_WENT_DOWN_DETAIL_CHARS - 1] + "…"
 
 
 def _reopen_marker(record: LogRecord) -> bool:
