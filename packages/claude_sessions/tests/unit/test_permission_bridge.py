@@ -88,6 +88,19 @@ async def test_resolves_allow_when_answered() -> None:
     assert [p.to_dict() for p in result.updated_permissions] == [RULE.to_dict()]
 
 
+async def test_passes_reason_when_hook_asked() -> None:
+    probe = Bridge()
+    context = ToolPermissionContext(
+        tool_use_id="toolu_h", decision_reason="hub guard: confirm before editing hub.json"
+    )
+    asked = probe.ask("Edit", {"file_path": "hub.json"}, context)
+    request = await probe.request()
+    probe.bridge.answer(request.request_id, Deny(message="no"))
+    await asked
+
+    assert request.reason == "hub guard: confirm before editing hub.json"
+
+
 async def test_passes_answers_when_ask_user_question_allowed() -> None:
     probe = Bridge()
     asked = probe.ask(

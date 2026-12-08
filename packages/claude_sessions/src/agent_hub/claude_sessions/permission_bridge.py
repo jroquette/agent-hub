@@ -4,7 +4,8 @@ Each call becomes a ``PermissionRequest`` event and waits on a future, with no d
 own: ``hub web``'s permission timeout (``AgentSessionControl.sweep``) answers it ``deny`` when
 it passes. The request id is the tool use id when it is a safe id (so the browser can tie the
 request to its tool card), else a minted one. ``AskUserQuestion`` and ``ExitPlanMode`` requests
-are marked as such. Suggestions are the CLI's own rules, passed back verbatim on "always"; only
+are marked as such. The request carries the CLI's ``decision_reason`` (a hook's ask reason,
+ADR 0070) as ``reason``. Suggestions are the CLI's own rules, passed back verbatim on "always"; only
 the ones "Always allow" may apply (``addRules``, ``allow``, ``localSettings``; A11) are emitted
 or passed back, with their index in the CLI's list.
 
@@ -109,6 +110,7 @@ class PermissionBridge:
                         for index, update in enumerate(context.suggestions)
                     ),
                     request_kind=REQUEST_KINDS.get(tool_name, "tool"),
+                    reason=context.decision_reason,
                 )
             )
             answer = await future
