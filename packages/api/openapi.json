@@ -8135,7 +8135,7 @@
       },
       "OpenPermission": {
         "additionalProperties": false,
-        "description": "The permission request a live session waits on, as memory holds it (E10).\n\n``summary`` is the input summary (at most 4 KiB); ``input`` is the tool input only for an\n``AskUserQuestion`` (its questions) or a plan approval (its plan), None for a tool.",
+        "description": "The permission request a live session waits on, as memory holds it (E10).\n\n``summary`` is the input summary (at most 4 KiB); ``input`` is the tool input only for an\n``AskUserQuestion`` (its questions) or a plan approval (its plan), None for a tool.\n``reason`` is why the hook that asked did (at most 4 KiB), None when none did.",
         "properties": {
           "asked_at": {
             "$ref": "#/components/schemas/ApiTimestamp"
@@ -8156,6 +8156,17 @@
               }
             ],
             "title": "Input"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           },
           "request_id": {
             "title": "Request Id",
