@@ -728,3 +728,37 @@ async def test_reopen_after_crash_again_when_session_only_wrote_after_reopen(
     candidates = await rig.control.reopen_candidates()
 
     assert [(c.session.id, c.kind) for c in candidates] == [("s-run", "busy")]
+
+
+CUT_AT = 200
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [("a" * CUT_AT, "a" * CUT_AT), ("a" * (CUT_AT + 1), "a" * (CUT_AT - 1) + "…")],
+    ids=["at-limit", "past-limit"],
+)
+@pytest.mark.usefixtures("tokyo_time")
+def test_message_cuts_lost_command_when_longer_than_limit(text: str, shown: str) -> None:
+    message = went_down_message("busy", AT, lost=_lost("Bash", {"command": text}), waiting_on=None)
+
+    assert message == (
+        f"hub web went down at 02:39; the running command {shown} was lost; carry on from there"
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [("a" * CUT_AT, "a" * CUT_AT), ("a" * (CUT_AT + 1), "a" * (CUT_AT - 1) + "…")],
+    ids=["at-limit", "past-limit"],
+)
+@pytest.mark.usefixtures("tokyo_time")
+def test_message_cuts_request_summary_when_longer_than_limit(text: str, shown: str) -> None:
+    body: dict[str, JsonValue] = {"request_id": "req-1", "tool": "Bash", "summary": text}
+    waiting_on = LogRecord(seq=2, at=AT, kind="permission.request", by="driver", body=body)
+
+    message = went_down_message("waiting", AT, lost=None, waiting_on=waiting_on)
+
+    assert message == (
+        f"hub web went down at 02:39; you were waiting for the owner on {shown}; ask it again"
+    )
