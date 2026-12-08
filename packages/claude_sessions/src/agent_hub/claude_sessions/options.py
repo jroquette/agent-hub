@@ -38,7 +38,11 @@ from claude_agent_sdk import (
 )
 from claude_agent_sdk.types import SystemPromptPreset
 
-from agent_hub.claude_sessions.environment import child_environment, masked_names
+from agent_hub.claude_sessions.environment import (
+    WEB_SESSION_VARIABLE,
+    child_environment,
+    masked_names,
+)
 from agent_hub.core.agent_sessions.driver import READ_ONLY_TOOLS, StartSpec
 from agent_hub.core.scenarios.investigation import INVESTIGATION_TOOLS, ToolPolicy, tool_verdict
 
@@ -126,6 +130,7 @@ def sdk_options(
     """The SDK options of a session started with ``spec``."""
     env = child_environment(environ, spec.environment_extra, hidden=spec.hidden_environment)
     env.update(dict.fromkeys(masked_names((environ, os.environ), spec.hidden_environment), ""))
+    env[WEB_SESSION_VARIABLE] = "1"
     policy = spec.tool_policy
     read_only = spec.tool_access == "read_only"
     return ClaudeAgentOptions(

@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from agent_hub.claude_sessions.environment import WEB_URL_VARIABLE
+from agent_hub.claude_sessions.environment import WEB_SESSION_VARIABLE, WEB_URL_VARIABLE
 from agent_hub.claude_sessions.options import MAX_BUFFER_BYTES, claude_path, sdk_options
 from agent_hub.core.agent_sessions.driver import PermissionMode, StartSpec
 from agent_hub.core.scenarios.credentials import CredentialNames
@@ -111,7 +111,11 @@ def test_passes_child_environment_when_spec_adds_web_url() -> None:
         spec, can_use_tool=_can_use_tool, cli_path=CLI, environ={"HOME": "/home/demo"}
     )
 
-    assert options.env == {"HOME": "/home/demo", WEB_URL_VARIABLE: "http://127.0.0.1:7420"}
+    assert options.env == {
+        "HOME": "/home/demo",
+        WEB_URL_VARIABLE: "http://127.0.0.1:7420",
+        WEB_SESSION_VARIABLE: "1",
+    }
 
 
 def test_discards_child_stderr_when_options_built() -> None:
@@ -237,5 +241,33 @@ def test_blanks_inherited_names_when_credential_injection_hidden() -> None:
         _spec(hidden_environment=hidden), can_use_tool=_can_use_tool, cli_path=CLI, environ=environ
     )
 
-    assert options.env == {"HOME": "/home/demo", "DEMO_DB_URL": "", "AWS_PROFILE": ""}
+    assert options.env == {
+        "HOME": "/home/demo",
+        "DEMO_DB_URL": "",
+        "AWS_PROFILE": "",
+        WEB_SESSION_VARIABLE: "1",
+    }
     assert secret not in options.env.values()
+
+
+@pytest.mark.parametrize("session", ["full", "read_only", "investigation"])
+def test_marks_hub_web_session_when_options_built(session: str, tmp_path: Path) -> None:
+    if session == "investigation":
+        policy = _investigation_policy(tmp_path)
+        spec = _spec(cwd=policy.workdir, tool_policy=policy)
+    else:
+        spec = _spec(tool_access="read_only" if session == "read_only" else "all")
+
+    options = sdk_options(spec, can_use_tool=_can_use_tool, cli_path=CLI, environ={})
+
+    assert options.env[WEB_SESSION_VARIABLE] == "1"
+
+
+def test_keeps_web_session_marker_when_environment_extra_overrides_it() -> None:
+    spec = _spec(environment_extra={WEB_SESSION_VARIABLE: "0"})
+
+    options = sdk_options(
+        spec, can_use_tool=_can_use_tool, cli_path=CLI, environ={WEB_SESSION_VARIABLE: "0"}
+    )
+
+    assert options.env[WEB_SESSION_VARIABLE] == "1"
