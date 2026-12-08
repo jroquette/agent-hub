@@ -116,6 +116,7 @@ from agent_hub.core.agent_sessions.links import AgentSessionLink, ObservedSessio
 from agent_hub.core.agent_sessions.live_session import LiveSession, OpenRequest
 from agent_hub.core.agent_sessions.log_caps import Full, LogBudget, Truncated
 from agent_hub.core.agent_sessions.message_file import decode_message_file
+from agent_hub.core.agent_sessions.permission_input import card_input, clip_reason, is_guard_ask
 from agent_hub.core.agent_sessions.permission_policy import (
     closed_answer,
     deadline,
@@ -1571,19 +1572,26 @@ class AgentSessionControl:
             await self._sync(live, fields)
 
     async def _on_permission(self, live: LiveSession, request: PermissionRequest) -> None:
-        # Only the suggestions "Always allow" may apply reach the records and the browser (A11).
-        offered = offered_suggestions(request.suggestions)
+        # Only the suggestions "Always allow" may apply reach the records and the browser (A11);
+        # a guard ask offers none, so only Allow once and Deny (ADR 0070, "The guard card").
+        guard = is_guard_ask(request.reason)
+        offered = () if guard else offered_suggestions(request.suggestions)
         if offered != request.suggestions:
             request = request.model_copy(update={"suggestions": offered})
         now = self._clock()
         limit = self._limits.summary_bytes
+        if guard:
+            shown = card_input(request.tool, request.input)
+        else:
+            shown = None if request.request_kind == "tool" else request.input
         view = OpenPermission(
             request_id=request.request_id,
             tool=request.tool,
             request_kind=request.request_kind,
             summary=record_text.summary(request.tool, request.input, limit=limit),
-            input=None if request.request_kind == "tool" else request.input,
+            input=shown,
             suggestions=request.suggestions,
+            reason=clip_reason(request.reason, limit),
             asked_at=now,
             deadline_at=deadline(now, self._limits),
         )
@@ -1598,6 +1606,7 @@ class AgentSessionControl:
             summary=view.summary,
             input=view.input,
             suggestions=view.suggestions,
+            reason=view.reason,
         ).as_body()
         await self._emit(live, "permission.request", body, by="driver")
         await self._sync(live)
