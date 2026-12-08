@@ -1170,7 +1170,8 @@ class AgentSessionControl:
         """The local sessions to reopen now that hub web runs again (A2): the rows a crash left
         unfinished, and the rows a clean stop ended whose last record is its ``close``. Call it
         before ``end_unfinished``. Each log is read ``REOPEN_KINDS`` only, a page at a time, up
-        to the log cap. A crash's requests with no decision are closed ``by: server``. A log
+        to the log cap. A crash's requests with no decision are closed ``by: server``, and each
+        of its candidates gets the ``close`` a clean stop writes (``before`` its kind). A log
         that cannot be read gets an ``error`` record and its session stays ended; the others
         go on."""
         return await asyncio.to_thread(self._reopen_candidates)
@@ -1201,8 +1202,18 @@ class AgentSessionControl:
                     self._offline_error(row.id, UNCLOSED_REQUESTS_MESSAGE)
                     continue
             candidate = reopen_candidate(row, records, last_at=last_at)
-            if candidate is not None:
-                candidates.append(candidate)
+            if candidate is None:
+                continue
+            if row.status not in TERMINAL_STATUSES:
+                # ``end_unfinished`` ends the row with no ``close``: this one, dated when hub
+                # web went down, lets the next start find the session if this reopen never
+                # runs. A failed write still reopens it now.
+                close = CloseBody(
+                    reason=EndReason.SERVER_STOPPED.value, before=candidate.kind
+                ).as_body()
+                with contextlib.suppress(Exception):
+                    self._append_offline(row.id, "close", close, at=last_at)
+            candidates.append(candidate)
         return tuple(candidates)
 
     def _reopen_records(self, row: AgentSession) -> tuple[list[LogRecord], datetime]:
@@ -1244,13 +1255,18 @@ class AgentSessionControl:
         return not tail or tail[-1].kind != "close" or reopen_kind(row.status, tail) is None
 
     def _append_offline(
-        self, agent_session_id: str, kind: RecordKind, body: dict[str, JsonValue]
+        self,
+        agent_session_id: str,
+        kind: RecordKind,
+        body: dict[str, JsonValue],
+        *,
+        at: datetime | None = None,
     ) -> None:
         """Append a ``by: server`` record to a session that is not live, redacted, after the
-        stored row's ``last_seq``."""
+        stored row's ``last_seq``, at ``at`` (else now)."""
         stored = self._store.get(agent_session_id)
         raw = LogRecord(
-            seq=stored.last_seq + 1, at=self._clock(), kind=kind, by="server", body=body
+            seq=stored.last_seq + 1, at=at or self._clock(), kind=kind, by="server", body=body
         )
         self._store.append(agent_session_id, [record_text.redacted(raw, self._limits)])
 
