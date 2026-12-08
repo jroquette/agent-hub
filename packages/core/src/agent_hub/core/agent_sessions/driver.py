@@ -268,6 +268,8 @@ class PermissionRequest(DriverModel):
     input: dict[str, JsonValue]
     suggestions: tuple[PermissionSuggestion, ...] = ()
     request_kind: RequestKind = "tool"
+    # Why the hook that asked did (``[hub guard] …`` for the guard, ADR 0070); None otherwise.
+    reason: str | None = None
 
 
 class TurnResult(DriverModel):

@@ -125,7 +125,8 @@ class UserMessageBody(RecordBody):
 
 class PermissionRequestBody(RecordBody):
     """``permission.request``: the request and an input summary (at most 4 KiB, redacted when
-    stored, E10); ``input`` only for an ``AskUserQuestion`` or a plan approval."""
+    stored, E10); ``input`` only for an ``AskUserQuestion`` or a plan approval; ``reason``
+    (at most 4 KiB) when a hook asked."""
 
     request_id: str
     tool: str
@@ -133,6 +134,7 @@ class PermissionRequestBody(RecordBody):
     summary: str
     input: dict[str, JsonValue] | None = None
     suggestions: tuple[PermissionSuggestion, ...] = ()
+    reason: str | None = None
 
 
 class PermissionDecisionBody(RecordBody):
