@@ -687,3 +687,29 @@ async def test_reopen_returns_live_session_when_message_reopened_it_first(
     assert [s.id for s in reopened] == ["s-run"]
     assert _server_messages(rig, "s-run") == []
     assert [c.args[0] for c in rig.driver.calls if c.method == "send"] == ["Go on."]
+
+
+@pytest.mark.anyio
+async def test_reopen_after_crash_when_restart_stopped_before_reopen(make_rig: MakeRig) -> None:
+    store = InMemoryAgentSessionStore()
+    _stored(store, "s-run", RUNNING, _message("web"), _call("t-1"))
+    _stored(store, "s-wait", WAITING, _message("web"), _ask("req-1"))
+    first = make_rig(store=store)
+    await first.control.reopen_candidates()
+    store.end_unfinished(first.clock(), EndReason.SERVER_STOPPED)
+
+    second = make_rig(store=store, past_sessions=(CONVERSATION,))
+    candidates = {c.session.id: c for c in await second.control.reopen_candidates()}
+    reopened = await second.control.reopen_after_restart(tuple(candidates.values()))
+
+    assert {i: (c.kind, c.at) for i, c in candidates.items()} == {
+        "s-run": ("busy", CRASHED_AT),
+        "s-wait": ("waiting", CRASHED_AT),
+    }
+    lost, waiting_on = candidates["s-run"].lost, candidates["s-wait"].waiting_on
+    assert (lost and lost.body["tool_use_id"], waiting_on and waiting_on.body["request_id"]) == (
+        "t-1",
+        "req-1",
+    )
+    assert sorted(s.id for s in reopened) == ["s-run", "s-wait"]
+    assert [len(_server_messages(second, i)) for i in ("s-run", "s-wait")] == [1, 1]
