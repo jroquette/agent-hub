@@ -713,3 +713,18 @@ async def test_reopen_after_crash_when_restart_stopped_before_reopen(make_rig: M
     )
     assert sorted(s.id for s in reopened) == ["s-run", "s-wait"]
     assert [len(_server_messages(second, i)) for i in ("s-run", "s-wait")] == [1, 1]
+
+
+@pytest.mark.parametrize("kind", ["text", "thinking"])
+@pytest.mark.anyio
+async def test_reopen_after_crash_again_when_session_only_wrote_after_reopen(
+    make_rig: MakeRig, kind: RecordKind
+) -> None:
+    store = InMemoryAgentSessionStore()
+    progress: Entry = (kind, "driver", {"text": "on it"})
+    _stored(store, "s-run", RUNNING, _task("running"), _close("busy"), _message("server"), progress)
+    rig = make_rig(store=store)
+
+    candidates = await rig.control.reopen_candidates()
+
+    assert [(c.session.id, c.kind) for c in candidates] == [("s-run", "busy")]
