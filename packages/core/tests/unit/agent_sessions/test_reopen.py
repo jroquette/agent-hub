@@ -1,5 +1,5 @@
 import time
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Sequence
 from datetime import UTC, datetime
 
 import pytest
@@ -340,6 +340,70 @@ async def test_leaves_session_ended_when_unreadable_log(make_rig: MakeRig) -> No
     last = InMemoryAgentSessionStore.records(store, "s-bad", limit=100)[-1]
     assert [c.session.id for c in candidates] == ["s-ok"]
     assert (last.kind, last.by, last.body) == ("error", "server", {"message": UNREADABLE})
+
+
+class _NoDecisionStore(InMemoryAgentSessionStore):
+    def append(self, agent_session_id: str, records: Sequence[LogRecord]) -> None:
+        if agent_session_id == "s-bad" and any(r.kind == "permission.decision" for r in records):
+            msg = "the disk is full"
+            raise OSError(msg)
+        super().append(agent_session_id, records)
+
+
+@pytest.mark.anyio
+async def test_says_requests_not_closed_when_reopen_decision_write_fails(
+    make_rig: MakeRig,
+) -> None:
+    store = _NoDecisionStore()
+    _stored(store, "s-bad", WAITING, _message("web"), _ask("req-1"))
+    _stored(store, "s-ok", WAITING, _message("web"), _ask("req-1"))
+    rig = make_rig(store=store)
+
+    candidates = await rig.control.reopen_candidates()
+
+    last = InMemoryAgentSessionStore.records(store, "s-bad", limit=100)[-1]
+    assert [c.session.id for c in candidates] == ["s-ok"]
+    assert (last.kind, last.by, last.body) == (
+        "error",
+        "server",
+        {"message": "hub web could not reopen this session: its open requests could not be closed"},
+    )
+
+
+def _ended(store: InMemoryAgentSessionStore, session_id: str, reason: EndReason) -> None:
+    store.update(
+        session_id, status=ENDED, end_reason=reason, ended_at=CRASHED_AT, updated_at=CRASHED_AT
+    )
+
+
+@pytest.mark.anyio
+async def test_reopen_reads_tail_only_when_stopped_row_has_no_close(make_rig: MakeRig) -> None:
+    store = _CountingStore()
+    texts: list[Entry] = [("text", "driver", {}) for _ in range(25)]
+    _stored(store, "s-quiet", RUNNING, _message("web"), _task("running"), *texts)
+    _ended(store, "s-quiet", EndReason.SERVER_STOPPED)
+    rig = make_rig(store=store)
+
+    candidates = await rig.control.reopen_candidates()
+
+    assert (candidates, store.reads) == ((), {"s-quiet": [0]})
+
+
+@pytest.mark.anyio
+async def test_reopen_reads_newest_ended_rows_only_when_many_ended(make_rig: MakeRig) -> None:
+    store = InMemoryAgentSessionStore()
+    early = datetime(2026, 1, 1, tzinfo=UTC)
+    store.create(an_agent_session(id="s-old", status=RUNNING, last_seq=0, created_at=early))
+    store.append("s-old", _log(_message("web"), _task("running"), _close("busy")))
+    _ended(store, "s-old", EndReason.SERVER_STOPPED)
+    for n in range(1000):
+        store.create(an_agent_session(id=f"s-{n:04}", status=RUNNING, last_seq=0))
+        _ended(store, f"s-{n:04}", EndReason.CLOSED)
+    rig = make_rig(store=store)
+
+    candidates = await rig.control.reopen_candidates()
+
+    assert candidates == ()
 
 
 FULL_LOG = 50_000

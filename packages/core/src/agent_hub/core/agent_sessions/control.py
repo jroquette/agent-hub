@@ -198,6 +198,7 @@ DRAIN_SECONDS: Final = 1.0
 SERVER_STOPPED_MESSAGE: Final = "hub web went down"
 # The causes in the ``error`` record of a session that should reopen but cannot (D17).
 UNREADABLE_LOG_MESSAGE: Final = REOPEN_FAILED + "its log could not be read"
+UNCLOSED_REQUESTS_MESSAGE: Final = REOPEN_FAILED + "its open requests could not be closed"
 _NOT_LOCAL_ENDED: Final = "the session is not a local ended one"
 _CONVERSATION_MISSING: Final = "Claude no longer has its conversation"
 _START_FAILED: Final = "its start failed"
@@ -1176,6 +1177,9 @@ class AgentSessionControl:
 
     def _reopen_candidates(self) -> tuple[ReopenCandidate, ...]:
         unfinished = self._store.list(statuses=_UNFINISHED, kind="local", limit=_REOPEN_ROWS)
+        # The port's ``list`` has no end-reason filter: the newest ``_REOPEN_ROWS`` ended local
+        # rows of any end reason are read, and the ``server_stopped`` ones among them kept, so
+        # a stopped row older than that many ended rows stays ended.
         stopped = self._store.list(
             status=AgentSessionStatus.ENDED, kind="local", limit=_REOPEN_ROWS
         )
@@ -1186,27 +1190,24 @@ class AgentSessionControl:
             ):
                 continue
             try:
-                candidate = self._reopen_candidate(row)
+                records, last_at = self._reopen_records(row)
             except Exception:  # noqa: BLE001 -- one unreadable log never stops the others
-                with contextlib.suppress(Exception):
-                    self._append_offline(row.id, "error", {"message": UNREADABLE_LOG_MESSAGE})
+                self._offline_error(row.id, UNREADABLE_LOG_MESSAGE)
                 continue
+            if row.status not in TERMINAL_STATUSES:  # a crash: no one can answer them now
+                try:
+                    self._close_open_requests(row.id, records)
+                except Exception:  # noqa: BLE001 -- one failed write never stops the others
+                    self._offline_error(row.id, UNCLOSED_REQUESTS_MESSAGE)
+                    continue
+            candidate = reopen_candidate(row, records, last_at=last_at)
             if candidate is not None:
                 candidates.append(candidate)
         return tuple(candidates)
 
-    def _stays_ended(self, row: AgentSession) -> bool:
-        """Whether a row a clean stop ended stays ended, told from its log's last records: its
-        last ``REOPEN_KINDS`` record is not a ``close``, or that ``close`` says ``idle``."""
-        tail = self._store.records(
-            row.id,
-            after=max(row.last_seq - _REOPEN_TAIL, 0),
-            limit=_REOPEN_TAIL,
-            kinds=REOPEN_KINDS,
-        )
-        return bool(tail) and (tail[-1].kind != "close" or reopen_kind(row.status, tail) is None)
-
-    def _reopen_candidate(self, row: AgentSession) -> ReopenCandidate | None:
+    def _reopen_records(self, row: AgentSession) -> tuple[list[LogRecord], datetime]:
+        """The row's ``REOPEN_KINDS`` records, a page at a time up to the log cap, and the time
+        of its log's last record (the row's ``updated_at`` with no record)."""
         records: list[LogRecord] = []
         after = 0
         while len(records) < self._limits.log_records and (
@@ -1215,14 +1216,32 @@ class AgentSessionControl:
             records.extend(page)
             after = page[-1].seq
         last = self._store.records(row.id, after=max(row.last_seq - 1, 0), limit=1)
-        candidate = reopen_candidate(row, records, last_at=last[-1].at if last else row.updated_at)
-        if row.status not in TERMINAL_STATUSES:  # a crash: no one can answer them now
-            for request_id in open_requests(records):
-                body = PermissionDecisionBody(
-                    request_id=request_id, decision="deny", message=SERVER_STOPPED_MESSAGE
-                ).as_body()
-                self._append_offline(row.id, "permission.decision", body)
-        return candidate
+        return records, last[-1].at if last else row.updated_at
+
+    def _close_open_requests(self, agent_session_id: str, records: Sequence[LogRecord]) -> None:
+        """Deny ``by: server`` each request with no decision in ``records``."""
+        for request_id in open_requests(records):
+            body = PermissionDecisionBody(
+                request_id=request_id, decision="deny", message=SERVER_STOPPED_MESSAGE
+            ).as_body()
+            self._append_offline(agent_session_id, "permission.decision", body)
+
+    def _offline_error(self, agent_session_id: str, message: str) -> None:
+        """Log why a session that should reopen cannot, if its log takes the record."""
+        with contextlib.suppress(Exception):
+            self._append_offline(agent_session_id, "error", {"message": message})
+
+    def _stays_ended(self, row: AgentSession) -> bool:
+        """Whether a row a clean stop ended stays ended, told from its log's last records: its
+        last ``REOPEN_KINDS`` record is not a ``close`` (or there is none among them), or that
+        ``close`` says ``idle``."""
+        tail = self._store.records(
+            row.id,
+            after=max(row.last_seq - _REOPEN_TAIL, 0),
+            limit=_REOPEN_TAIL,
+            kinds=REOPEN_KINDS,
+        )
+        return not tail or tail[-1].kind != "close" or reopen_kind(row.status, tail) is None
 
     def _append_offline(
         self, agent_session_id: str, kind: RecordKind, body: dict[str, JsonValue]

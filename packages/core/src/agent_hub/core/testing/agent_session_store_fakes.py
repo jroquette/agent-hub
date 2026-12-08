@@ -1,5 +1,6 @@
 """``InMemoryAgentSessionStore``: the ``AgentSessionStore`` port over dictionaries."""
 
+import bisect
 import itertools
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
@@ -97,13 +98,14 @@ class InMemoryAgentSessionStore:
         limit: int = 200,
         kinds: Collection[RecordKind] | None = None,
     ) -> tuple[LogRecord, ...]:
-        """Records after ``after``, in ``seq`` order (of ``kinds`` only, when given); the log is
-        gap-free from 1, so the record at index ``after`` is the first one read."""
+        """Records with ``seq`` above ``after``, in ``seq`` order (of ``kinds`` only, when
+        given); the first one is found by bisection, as the log is kept in ``seq`` order."""
         self.get(agent_session_id)
         log = self._records[agent_session_id]
+        start = bisect.bisect_right(log, after, key=lambda record: record.seq)
         later = (
             log[index]
-            for index in range(max(after, 0), len(log))
+            for index in range(start, len(log))
             if kinds is None or log[index].kind in kinds
         )
         return tuple(itertools.islice(later, max(limit, 0)))
