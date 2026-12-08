@@ -175,7 +175,7 @@ async def test_denies_parked_when_interrupted() -> None:
         probe.bridge.answer("toolu_1", Allow())
 
 
-async def test_forgets_request_when_cli_cancels_it() -> None:
+async def test_holds_request_closed_when_cli_cancels_it() -> None:
     probe = Bridge()
     asked = probe.ask("Bash", {}, _context("toolu_1"))
     await probe.request()
@@ -183,8 +183,9 @@ async def test_forgets_request_when_cli_cancels_it() -> None:
     asked.cancel()
     await asyncio.gather(asked, return_exceptions=True)
 
+    # A click that comes after the CLI's cancel finds the request closed, not unknown.
     assert probe.bridge.pending() == ()
-    with pytest.raises(UnknownPermissionError):
+    with pytest.raises(PermissionAnsweredError):
         probe.bridge.answer("toolu_1", Allow())
 
 

@@ -12,8 +12,9 @@ A read-only bridge (``allowed``, ADR 0046) denies at once, never parks, a reques
 outside its set, with ``READ_ONLY_DENIED``: the browser is never asked to widen such a session.
 
 ``deny_all`` answers every parked request (interrupt, close); after ``close`` new requests are
-denied at once. When the CLI cancels a request no one answered yet, it is forgotten and a
-``PermissionClosed`` tells control it is over (P5).
+denied at once. When the CLI cancels a request no one answered yet, it is held as answered (a
+later answer raises ``PermissionAnsweredError``) and a ``PermissionClosed`` tells control it is
+over (P5).
 """
 
 import asyncio
@@ -116,6 +117,7 @@ class PermissionBridge:
             answer = await future
         except asyncio.CancelledError:
             if request_id not in self._answered:
+                self._answered.add(request_id)
                 self._emit(PermissionClosed(request_id=request_id))
             raise
         finally:

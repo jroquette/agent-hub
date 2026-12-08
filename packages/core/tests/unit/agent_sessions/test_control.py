@@ -1369,6 +1369,31 @@ async def test_late_click_never_answers_another_request_when_its_request_closed(
     assert len(_decisions_of(rig)[SUBAGENT.request_id]) == 1
 
 
+@pytest.mark.parametrize(
+    "closed", [PermissionAnsweredError, UnknownPermissionError], ids=["answered", "unknown"]
+)
+async def test_click_succeeds_with_one_decision_when_cli_cancelled_request_just_before(
+    make_rig: MakeRig, monkeypatch: pytest.MonkeyPatch, closed: type[Exception]
+) -> None:
+    rig = await _open_after_turn_end(make_rig)
+    session_id = rig.created[0].id
+
+    async def cancelled_first(handle: object, request_id: str, answer: object) -> None:
+        # The CLI cancelled the request in the driver; its ``PermissionClosed`` is still on
+        # its way to control.
+        raise closed(request_id)
+
+    monkeypatch.setattr(rig.driver, "answer_permission", cancelled_first)
+    answered = await rig.control.answer(
+        session_id, SUBAGENT.request_id, PermissionDecision(decision="allow")
+    )
+    await rig.control.send(session_id, SendMessage(text=CANCEL))
+    await rig.until(lambda: rig.kinds(session_id).count("result") == 2)
+
+    assert answered.open_permission is None
+    assert _decisions_of(rig) == {SUBAGENT.request_id: ["web"]}
+
+
 # The idle clock spares a session waiting for the owner (AC-9, AC-10): it starts from the answer.
 
 

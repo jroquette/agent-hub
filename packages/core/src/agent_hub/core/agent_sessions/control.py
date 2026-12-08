@@ -1041,7 +1041,13 @@ class AgentSessionControl:
             # Stored before the driver goes on, as ``interrupt`` does: the turn's own status
             # writes then always come after this one.
             await self._sync(live)
-            await self._driver.answer_permission(live.handle, request_id, answer)
+            try:
+                await self._driver.answer_permission(live.handle, request_id, answer)
+            except PermissionAnsweredError, UnknownPermissionError:
+                # The CLI cancelled the request just before the click: the logged decision is
+                # its one record, its ``PermissionClosed`` finds it closed, and a plan
+                # approval's mode no longer applies.
+                return self._marked(live.view())
             if decision.mode is not None:
                 await self._driver.set_mode(live.handle, decision.mode)
                 await self._emit(
