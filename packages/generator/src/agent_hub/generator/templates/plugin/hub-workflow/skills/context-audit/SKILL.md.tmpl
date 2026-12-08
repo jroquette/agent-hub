@@ -25,4 +25,4 @@ Step types: `script` (commands, no judgement), `agent` (reasoning in the session
    - text needed only for some files that could move to a rule with `paths:`, or into a skill.
    Never flag a skill description's trigger words as waste: they are what makes it load when needed.
 4. `agent` **Report**: the always-loaded total and its five largest parts; then one row per proposed cut: the file, what to cut or move and where, and the tokens saved, largest first. Name what you could not read.
-5. `gate` **The user picks** the cuts. This skill edits nothing: a managed file changes through its source (for a hub, `hub.json` or a seeded sibling file, then `hub sync`), the others in a PR.
+5. `gate` **The user picks** the cuts, asked with `AskUserQuestion` (a card in hub web, a picker in a terminal), not as chat text. This skill edits nothing: a managed file changes through its source (for a hub, `hub.json` or a seeded sibling file, then `hub sync`), the others in a PR.

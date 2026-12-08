@@ -13,6 +13,9 @@ Entries before 0.11.0 were written afterwards from the merged PR titles.
 
 ### Changed
 
+- The workflow skills ask the owner's decisions through `AskUserQuestion` (a card in `hub web`, a picker in a
+  terminal) instead of chat text (AGH-908), so a session that waits on the owner shows a card and stays open. A hub
+  gets them when it bumps `platform.version` and runs `hub sync`.
 - When `hub web` is at its session limit and no session can be ended to make room, the refusal lists the open
   sessions (AGH-906). The new-session dialog says "4 sessions open, all busy or waiting for you" and links each
   session with its title and status, so you can pick one to close. A session that waits for your answer is never
