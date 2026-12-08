@@ -143,6 +143,7 @@ from agent_hub.core.agent_sessions.records import (
     UserMessageBody,
 )
 from agent_hub.core.agent_sessions.reopen import (
+    REOPEN_FAILED,
     REOPEN_KINDS,
     ReopenCandidate,
     before_of,
@@ -195,8 +196,7 @@ CLOSE_SECONDS: Final = 1.0
 DRAIN_SECONDS: Final = 1.0
 # The message of the ``by: server`` denial of a request still open when hub web stops cleanly.
 SERVER_STOPPED_MESSAGE: Final = "hub web went down"
-# The ``error`` record of a session that should reopen but cannot (D17), and its causes.
-REOPEN_FAILED: Final = "hub web could not reopen this session: "
+# The causes in the ``error`` record of a session that should reopen but cannot (D17).
 UNREADABLE_LOG_MESSAGE: Final = REOPEN_FAILED + "its log could not be read"
 _NOT_LOCAL_ENDED: Final = "the session is not a local ended one"
 _CONVERSATION_MISSING: Final = "Claude no longer has its conversation"

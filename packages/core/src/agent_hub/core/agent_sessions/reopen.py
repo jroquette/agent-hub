@@ -28,6 +28,8 @@ REOPEN_KINDS: Final[frozenset[RecordKind]] = frozenset(
         "error",
     }
 )
+# The start of the ``error`` record of a session that should reopen but cannot (D17).
+REOPEN_FAILED: Final = "hub web could not reopen this session: "
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,11 +83,12 @@ def before_of(*, requests: bool, turns: int, tasks: bool) -> Before:
 def reopen_kind(row_status: AgentSessionStatus, records: Sequence[LogRecord]) -> ReopenKind | None:
     """Whether a session reopens after a restart, and why; None when it stays ended.
 
-    A last ``close`` says it (its ``before``; ``idle`` stays ended). Only the records after
-    the last ``close`` count: a reopen's ``user.message`` or ``error`` by the server among
-    them means the restart was already handled. Otherwise (a crash) a request with no
-    decision, or a row ``waiting_permission``, is ``waiting``; a row ``running`` or a task
-    with no end is ``busy``."""
+    A last ``close`` says it (its ``before``; ``idle`` stays ended). Otherwise (a crash) only
+    the records after the last ``close`` count, and of them only the ones after the last
+    reopen marker (the server's ``user.message``, or its ``error`` saying a reopen failed):
+    a marker with no driver or owner record after it means the restart was already handled.
+    Then a request with no decision, or a row ``waiting_permission``, is ``waiting``; a row
+    ``running`` or a task with no end is ``busy``."""
     if records and records[-1].kind == "close":
         match records[-1].body.get("before"):
             case "waiting":
@@ -95,8 +98,11 @@ def reopen_kind(row_status: AgentSessionStatus, records: Sequence[LogRecord]) ->
             case _:
                 return None
     tail = _after_last_close(records)
-    if any(r.by == "server" and r.kind in ("user.message", "error") for r in tail):
-        return None
+    marker = next((i for i in range(len(tail) - 1, -1, -1) if _reopen_marker(tail[i])), None)
+    if marker is not None:
+        tail = tail[marker + 1 :]
+        if all(r.by == "server" for r in tail):
+            return None
     if row_status == AgentSessionStatus.WAITING_PERMISSION or open_requests(tail):
         return "waiting"
     if row_status == AgentSessionStatus.RUNNING or _open_tasks(tail):
@@ -147,6 +153,16 @@ def _body_text(record: LogRecord | None, key: str) -> str:
 
 def _one_line(text: str) -> str:
     return " ".join(line.strip() for line in text.splitlines() if line.strip())
+
+
+def _reopen_marker(record: LogRecord) -> bool:
+    """A record a reopen by the server leaves: its message, or the ``error`` saying why not."""
+    if record.by != "server":
+        return False
+    if record.kind == "user.message":
+        return True
+    message = record.body.get("message")
+    return record.kind == "error" and isinstance(message, str) and message.startswith(REOPEN_FAILED)
 
 
 def _after_last_close(records: Sequence[LogRecord]) -> Sequence[LogRecord]:

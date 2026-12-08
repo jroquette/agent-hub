@@ -165,13 +165,43 @@ def test_idle_stays_ended_when_close_says_idle(before: Before) -> None:
 
 @pytest.mark.parametrize(
     "after",
-    [_message("server"), ("error", "server", {"message": "hub web could not reopen"})],
+    [
+        _message("server"),
+        ("error", "server", {"message": "hub web could not reopen this session: its start failed"}),
+    ],
     ids=["reopen-message", "error"],
 )
 def test_after_reopen_message_not_candidate_when_restarted_again(after: Entry) -> None:
     records = _log(_message("web"), _task("running"), _close("busy"), after)
 
     assert (reopen_kind(RUNNING, records), reopen_kind(ENDED, records)) == (None, None)
+
+
+def test_kind_is_busy_when_crash_again_after_reopen_and_more_work() -> None:
+    records = _log(_message("web"), _task("running"), _message("server"), _call("t-1"))
+
+    assert reopen_kind(RUNNING, records) == "busy"
+
+
+def test_kind_is_busy_when_owner_message_after_reopen_error() -> None:
+    failed = ("error", "server", {"message": "hub web could not reopen this session: why"})
+    records = _log(_message("web"), _close("busy"), failed, _message("web"))
+
+    assert reopen_kind(RUNNING, records) == "busy"
+
+
+def test_kind_is_busy_when_claude_exit_error_in_run() -> None:
+    exited = ("error", "server", {"message": "claude exited with code 1"})
+    records = _log(_message("web"), exited, _message("web"), _call("t-1"))
+    last_error = _log(_message("web"), _call("t-1"), exited)
+
+    assert (reopen_kind(RUNNING, records), reopen_kind(RUNNING, last_error)) == ("busy", "busy")
+
+
+def test_kind_is_none_when_only_server_records_after_reopen_message() -> None:
+    records = _log(_message("web"), _task("running"), _message("server"), _decide("r", "server"))
+
+    assert reopen_kind(RUNNING, records) is None
 
 
 def test_kind_is_busy_when_owner_message_reopened_after_close() -> None:
@@ -532,6 +562,26 @@ async def test_reopen_after_crash_sends_message_once_when_restarted_twice(
 
     assert candidates == ()
     assert len(_server_messages(second, "s-run")) == 1
+
+
+@pytest.mark.anyio
+async def test_reopen_after_crash_again_when_work_went_on_after_reopen(
+    make_rig: MakeRig,
+) -> None:
+    store = InMemoryAgentSessionStore()
+    _stored(store, "s-run", RUNNING, _message("web"), _task("running"))
+    first = make_rig(store=store, past_sessions=(CONVERSATION,))
+    await _restart(first)
+    await first.until(lambda: "result" in first.kinds("s-run"))
+    kind, by, body = _message("web")
+    more = LogRecord(seq=store.get("s-run").last_seq + 1, at=AT, kind=kind, by=by, body=body)
+    store.append("s-run", [more])
+    store.update("s-run", status=RUNNING)
+
+    second = make_rig(store=store, past_sessions=(CONVERSATION,))
+    candidates = await second.control.reopen_candidates()
+
+    assert [(c.session.id, c.kind) for c in candidates] == [("s-run", "busy")]
 
 
 @pytest.mark.anyio
