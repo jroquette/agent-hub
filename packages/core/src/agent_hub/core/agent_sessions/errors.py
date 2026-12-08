@@ -63,7 +63,7 @@ class LiveLimitError(AgentHubError):
     """As many sessions as allowed are live, none of them free to end; close one first (429).
     ``sessions`` lists the live local sessions, so the owner sees what to close."""
 
-    def __init__(self, *, limit: int, sessions: Sequence[LimitedSession] = ()) -> None:
+    def __init__(self, *, limit: int, sessions: Sequence[LimitedSession]) -> None:
         self.limit = limit
         self.sessions = tuple(sessions)
         super().__init__(f"at most {limit} live agent sessions; close one to start another")

@@ -209,7 +209,7 @@ def _mapped(error: Exception) -> Any:
 
 
 def test_lists_no_sessions_when_live_limit_error_has_none() -> None:
-    found = _mapped(LiveLimitError(limit=4))
+    found = _mapped(LiveLimitError(limit=4, sessions=()))
 
     assert (found.status, found.title) == (429, "Too many live agent sessions")
     assert found.detail == "4 sessions open, all busy or waiting for you"

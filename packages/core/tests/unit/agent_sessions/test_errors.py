@@ -22,7 +22,7 @@ def test_maps_to_entity_not_found_when_session_unknown() -> None:
 
 
 def test_names_limits_when_raised() -> None:
-    assert LiveLimitError(limit=4).limit == 4
+    assert LiveLimitError(limit=4, sessions=()).limit == 4
     assert "Resume" in str(LogFullError("s-1"))
     assert MessageTooLargeError(size=70_000, limit=65_536).limit == 65_536
     assert StoreSequenceError("s-1", expected=3, got=5).expected == 3
@@ -37,7 +37,7 @@ def test_keeps_sessions_when_live_limit_error_built() -> None:
     error = LiveLimitError(limit=2, sessions=open_ones)
 
     assert (error.limit, error.sessions) == (2, open_ones)
-    assert LiveLimitError(limit=2).sessions == ()
+    assert LiveLimitError(limit=2, sessions=[]).sessions == ()
     assert asdict(open_ones[1]) == {"id": "s-2", "title": None, "status": "waiting_permission"}
 
 
