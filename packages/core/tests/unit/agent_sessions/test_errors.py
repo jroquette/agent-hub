@@ -41,6 +41,18 @@ def test_keeps_sessions_when_live_limit_error_built() -> None:
     assert asdict(open_ones[1]) == {"id": "s-2", "title": None, "status": "waiting_permission"}
 
 
+def test_keeps_titles_out_of_message_and_repr_when_live_limit_error_built() -> None:
+    title = "Fix the build in the payments module"
+    session = LimitedSession(id="s-1", title=title, status=AgentSessionStatus.RUNNING)
+
+    error = LiveLimitError(limit=1, sessions=(session,))
+
+    assert title not in str(error)
+    assert title not in repr(error)
+    assert title not in repr(session)
+    assert "s-1" in repr(session)
+
+
 def test_names_reason_and_sizes_when_screenshot_refused() -> None:
     too_large = ScreenshotTooLargeError(size=6_000_000, limit=5_242_880)
 

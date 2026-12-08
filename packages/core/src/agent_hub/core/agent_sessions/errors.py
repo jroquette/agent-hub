@@ -1,11 +1,14 @@
 """The errors of agent sessions; ``api/rfc9457.py`` maps each to one problem (RT).
 
 Messages name ids, limits and causes only: never conversation text, tool input or a path the
-browser sent (privacy NFR).
+browser sent (privacy NFR). One exception: ``LiveLimitError`` carries the owner's own session
+titles (a title can be a first prompt) in ``sessions``, for its 429 body only, shown to the owner
+who already sees them in the session list (AC-11). Its message and every ``repr`` stay
+title-free, so a log of the error never holds one.
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from agent_hub.core.agent_sessions.agent_session import AgentSessionStatus
 from agent_hub.core.errors import AgentHubError
@@ -48,10 +51,11 @@ class SessionLiveError(SessionBusyError):
 
 @dataclass(frozen=True)
 class LimitedSession:
-    """A live session the limit spared: busy or waiting for the owner (AC-11)."""
+    """A live session the limit spared: busy or waiting for the owner (AC-11). The title stays
+    out of its ``repr``."""
 
     id: str
-    title: str | None
+    title: str | None = field(repr=False)
     status: AgentSessionStatus
 
 
