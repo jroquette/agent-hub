@@ -147,6 +147,7 @@ from agent_hub.core.agent_sessions.reopen import (
     REOPEN_KINDS,
     ReopenCandidate,
     before_of,
+    last_reopen_marker,
     open_requests,
     reopen_candidate,
     reopen_kind,
@@ -1217,8 +1218,9 @@ class AgentSessionControl:
         return tuple(candidates)
 
     def _reopen_records(self, row: AgentSession) -> tuple[list[LogRecord], datetime]:
-        """The row's ``REOPEN_KINDS`` records, a page at a time up to the log cap, and the time
-        of its log's last record (the row's ``updated_at`` with no record)."""
+        """The row's ``REOPEN_KINDS`` records, a page at a time up to the log cap, with one page
+        of every kind after its last reopen marker (progress since a reopen may be text only),
+        and the time of its log's last record (the row's ``updated_at`` with no record)."""
         records: list[LogRecord] = []
         after = 0
         while len(records) < self._limits.log_records and (
@@ -1226,6 +1228,15 @@ class AgentSessionControl:
         ):
             records.extend(page)
             after = page[-1].seq
+        marker = last_reopen_marker(records)
+        if marker is not None:
+            since = self._store.records(row.id, after=marker.seq, limit=_BUDGET_PAGE)
+            read_to = since[-1].seq if since else marker.seq
+            records = [
+                *(r for r in records if r.seq <= marker.seq),
+                *since,
+                *(r for r in records if r.seq > read_to),
+            ]
         last = self._store.records(row.id, after=max(row.last_seq - 1, 0), limit=1)
         return records, last[-1].at if last else row.updated_at
 

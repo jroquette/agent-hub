@@ -15,7 +15,8 @@ from agent_hub.core.agent_sessions.records import Before, LogRecord, RecordKind
 type ReopenKind = Literal["waiting", "busy"]
 """Why a session reopens: ``waiting`` for the owner on a request, or ``busy`` at work."""
 
-# The records read to tell whether a session reopens, and what it lost (the bounds of ADR 0071).
+# The records read to tell whether a session reopens, and what it lost (the bounds of ADR 0071);
+# after the last reopen marker, one page of every kind is read too.
 REOPEN_KINDS: Final[frozenset[RecordKind]] = frozenset(
     {
         "permission.request",
@@ -86,7 +87,8 @@ def reopen_kind(row_status: AgentSessionStatus, records: Sequence[LogRecord]) ->
     A last ``close`` says it (its ``before``; ``idle`` stays ended). Otherwise (a crash) only
     the records after the last ``close`` count, and of them only the ones after the last
     reopen marker (the server's ``user.message``, or its ``error`` saying a reopen failed):
-    a marker with no driver or owner record after it means the restart was already handled.
+    a marker with no record after it but the server's means the restart was already handled
+    (any other record, of any kind, is progress: read them all after the marker).
     Then a request with no decision, or a row ``waiting_permission``, is ``waiting``; a row
     ``running`` or a task with no end is ``busy``."""
     if records and records[-1].kind == "close":
@@ -108,6 +110,15 @@ def reopen_kind(row_status: AgentSessionStatus, records: Sequence[LogRecord]) ->
     if row_status == AgentSessionStatus.RUNNING or _open_tasks(tail):
         return "busy"
     return None
+
+
+def last_reopen_marker(records: Sequence[LogRecord]) -> LogRecord | None:
+    """The reopen marker ``reopen_kind`` reads from: the last one after the last ``close``;
+    None when there is none or the records end on a ``close``. Every record after it counts,
+    of any kind: one not ``by: server`` is progress."""
+    if records and records[-1].kind == "close":
+        return None
+    return next((r for r in reversed(_after_last_close(records)) if _reopen_marker(r)), None)
 
 
 def lost_call(records: Sequence[LogRecord]) -> LogRecord | None:
