@@ -81,11 +81,14 @@ is refused (`terminal`, or `log-full` naming Resume); a command while an interru
   full only when the last `REOPEN_KINDS` record of its last 20 records is a `close` saying `waiting` or `busy`. Each
   log is read for the kinds that matter only (`REOPEN_KINDS`). A session is `waiting` when its `close` says so, or
   after a crash when a request has no decision or the row is `waiting_permission`; `busy` when its `close` says so, or after a crash when the row
-  is `running` or a `task` has no end. A crash's requests with no decision are denied `by: server`. Once the server
+  is `running` or a `task` has no end. A crash's requests with no decision are denied `by: server`, and each crash
+  candidate gets a `close` (`server_stopped`, `before` its kind, dated at its log's last record) before
+  `end_unfinished`, so a stop or kill before its reopen runs leaves it a candidate at the next start. Once the server
   serves, `reopen_after_restart` runs in the background: waiting sessions first, then busy ones, latest first, at
   most `--sessions-max`, each reopened in place (`--resume`) on one `user.message` `by: server`:
   - busy: "hub web went down at HH:MM; the running command `<x>` was lost; carry on from there", `<x>` the last
-    `tool.call` with no result (a Bash command, else the tool's name) or `none`;
+    `tool.call` with no result (a Bash command, else the tool's name) or `none`, on one line and cut to 200
+    characters ending in `…` (`MAX_WENT_DOWN_DETAIL_CHARS`, the request's too);
   - waiting: "hub web went down at HH:MM; you were waiting for the owner on `<request>`; ask it again". The agent's
     new request is a new card; the old one stays denied.
 
@@ -94,7 +97,8 @@ is refused (`terminal`, or `log-full` naming Resume); a command while an interru
   no longer has its conversation, its start failed, its log could not be read, its open requests could not be
   closed). Once only: the reopen message or error comes after the stop's records, so a second restart does not send
   it again; after a crash only the records after the last such message or error count, so a session that worked on
-  after a reopen and crashed again reopens again, while one with only server records after it does not. A failed
+  after a reopen and crashed again reopens again, while one with only server records after it does not (any record
+  not `by: server`, of any kind, is progress: one page of every kind is read after that message or error). A failed
   read or reopen is logged and the server goes on; a stop during the reopen waits for it, then ends what it reopened.
 - Workdirs: the registered hub, its repos (`hub.json` `repos[].dir`, siblings of the hub) and their
   `.claude/worktrees/*`, directories only, no link followed, at most 200 worktrees per repo; `workdir_id` is the first

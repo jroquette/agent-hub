@@ -733,7 +733,8 @@ routes still never call Linear.
   set); a request's live frame and `GET /{id}`'s open request carry the raw summary (at most 4 KiB).
 - **Restarts** ([ADR 0071](adr/0071-sessions-reopen-after-hub-web-restart.md)). A `close` record's body is
   `{reason, before?}`; when `hub web` stops, `before` says what the session was doing (`waiting`, `busy` or `idle`).
-  A request still open when `hub web` went down gets a `permission.decision` `by: server`, `decision: deny`,
+  After a crash, each session to reopen gets that `close` too (`by: server`, `reason: server_stopped`, `before`
+  `waiting` or `busy`, dated at its log's last record) at the next start, before its row is ended. A request still open when `hub web` went down gets a `permission.decision` `by: server`, `decision: deny`,
   `message: "hub web went down"`. A session reopened at the next start gets one `user.message` `by: server`, the
   message from `hub web` (not the owner's), and one that cannot reopen gets an `error` record
   `{message: "hub web could not reopen this session: <why>"}`.
