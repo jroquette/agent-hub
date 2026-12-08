@@ -10,8 +10,10 @@ from agent_hub.claude_sessions.testing.scenarios import (
     STUB_MODULE,
     DeltaStep,
     ResultStep,
+    ResultWhileParkedStep,
     Scenario,
     TextStep,
+    ToolStep,
     held_turn,
     local_settings_rule,
     read_records,
@@ -31,6 +33,15 @@ def test_builds_two_deltas_text_and_result_when_protocol_turn_built() -> None:
 
 def test_round_trips_scenario_when_written_and_loaded(tmp_path: Path) -> None:
     scenario = Scenario(turns=[simple_turn(), held_turn()], grandchild=True, cloud=False)
+
+    path = write_scenario(tmp_path, scenario)
+
+    assert load_scenario({SCENARIO_ENV: str(path)}) == scenario
+
+
+def test_round_trips_result_while_parked_step_when_written_and_loaded(tmp_path: Path) -> None:
+    tool = ToolStep(name="Bash", input={"command": "git log -1"}, tool_use_id="toolu_agent")
+    scenario = Scenario(turns=[[ResultWhileParkedStep(tool=tool), ResultStep()]])
 
     path = write_scenario(tmp_path, scenario)
 

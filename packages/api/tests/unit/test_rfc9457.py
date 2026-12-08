@@ -16,7 +16,11 @@ from agent_hub.api.rfc9457 import (
     not_found_problem,
     problem,
 )
-from agent_hub.core.agent_sessions.errors import InvalidScreenshotError, ScreenshotTooLargeError
+from agent_hub.core.agent_sessions.errors import (
+    InvalidScreenshotError,
+    LiveLimitError,
+    ScreenshotTooLargeError,
+)
 from agent_hub.core.brain.brain_note import BrainNoteNotFoundError, BrainNoteTooLargeError
 from agent_hub.core.brain.brain_path import BrainPathError
 from agent_hub.core.item_versions.hub_item_writer import (
@@ -202,6 +206,14 @@ def test_names_cursor_parameter_when_invalid_cursor_raised(open_client: Any, fak
 
 def _mapped(error: Exception) -> Any:
     return PROBLEMS[type(error)](error)
+
+
+def test_lists_no_sessions_when_live_limit_error_has_none() -> None:
+    found = _mapped(LiveLimitError(limit=4, sessions=()))
+
+    assert (found.status, found.title) == (429, "Too many live agent sessions")
+    assert found.detail == "4 sessions open, all busy or waiting for you"
+    assert found.members["sessions"] == []
 
 
 def test_answers_bad_request_with_reason_when_brain_path_refused() -> None:

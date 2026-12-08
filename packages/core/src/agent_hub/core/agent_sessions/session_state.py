@@ -16,6 +16,9 @@ for each driver event.
   into the running turn, so one ``TurnResult`` can answer several: it ends them all and the
   session is ``idle``. When the CLI does play a message as a turn of its own after that result,
   its first activity (text, thinking, a tool, todos) makes the session ``running`` again.
+- ``TurnResult`` keeps ``pending``: a request still open at the turn's end (a subagent's, say)
+  outlives the turn, so the session stays ``waiting_permission`` until it is answered, then is
+  ``idle``.
 - ``Exited`` ends a live session: ``failed`` unless the code is 0 (an unknown code is a
   failure, since nothing asked the process to stop).
 """
@@ -161,7 +164,7 @@ def _after_event(state: SessionState, event: DriverEvent) -> SessionState:
         case PermissionRequest(request_id=request_id):
             return _settled(state, pending=state.pending | {request_id})
         case TurnResult():
-            return _settled(state, turns=0, pending=frozenset(), interrupting=False)
+            return _settled(state, turns=0, interrupting=False)
         case _ if state.turns == 0 and isinstance(event, ACTIVITY_EVENTS):
             return _settled(state, turns=1)
         case Exited(code=0):

@@ -9,6 +9,7 @@ import { ApiProblem } from "../../lib/api";
 import { fmtDateTime } from "../../lib/format";
 import { AppShell } from "../../shell/AppShell";
 import {
+  aLogRecord,
   aPage,
   aPermissionRequest,
   aProjectSummary,
@@ -18,7 +19,13 @@ import {
 } from "../../testing/builders";
 import { seriousViolations } from "../../testing/axe";
 import { PermissionCard, type PermissionAnswer } from "./PermissionCard";
-import { applySnapshot, initialTranscript, type PermissionView } from "./model";
+import {
+  applySnapshot,
+  initialTranscript,
+  reduceTranscript,
+  type StreamItem,
+  type PermissionView,
+} from "./model";
 
 /** The view of an open request as the reducer builds it from `GET /{id}` (raw, memory). */
 function aView(overrides: Parameters<typeof aPermissionRequest>[0] = {}): PermissionView {
@@ -438,5 +445,85 @@ describe("PermissionCard (g sequence)", () => {
       expect(onAnswer).toHaveBeenCalledWith({ decision: "allow" });
     });
     expect(router.state.location.pathname).toBe("/");
+  });
+});
+
+describe("PermissionCard (closed permission card)", () => {
+  const request: StreamItem = { type: "record", record: aLogRecord("permission.request") };
+  const decided = (by: "web" | "timeout" | "closed" | "server", decision = "deny"): StreamItem => ({
+    type: "record",
+    record: aLogRecord("permission.decision", {
+      seq: 2,
+      by,
+      body: { request_id: "req-1", decision },
+    }),
+  });
+  const ended: StreamItem = {
+    type: "status",
+    status: { status: "ended", end_reason: "closed" },
+  };
+
+  /** The card of `req-1` once `items` are folded, the way the chat builds it. */
+  function cardAfter(
+    items: StreamItem[],
+    then = (state: ReturnType<typeof initialTranscript>) => state,
+  ) {
+    const state = then(items.reduce(reduceTranscript, initialTranscript()));
+    const view = state.permissions["req-1"];
+    if (!view) throw new Error("no view");
+    render(<PermissionCard request={view} onAnswer={vi.fn()} />);
+    return screen.getByRole("region");
+  }
+
+  /** A closed card reads its outcome and offers nothing to press or type. */
+  function expectClosed(card: HTMLElement, text: string) {
+    expect(within(card).getByRole("status")).toHaveTextContent(new RegExp(`^${text}$`));
+    expect(within(card).queryByRole("button")).toBeNull();
+    expect(within(card).queryByRole("textbox")).toBeNull();
+    expect(within(card).queryByText("Waiting for you")).toBeNull();
+  }
+
+  it.each([
+    ["web", "allow", "Allowed once"],
+    ["web", "deny", "Denied"],
+    ["timeout", "deny", "Denied: no answer before the deadline"],
+    ["closed", "deny", "Denied: the session closed"],
+    ["server", "deny", "Denied: hub web went down"],
+  ] as const)(
+    "reads a decision by %s (%s) as %s, rebuilt from the records",
+    (by, decision, text) => {
+      expectClosed(cardAfter([request, decided(by, decision)]), text);
+    },
+  );
+
+  it("drops its buttons when the decision by server arrives live on an open card", () => {
+    const fold = (items: StreamItem[]) => {
+      const view = items.reduce(reduceTranscript, initialTranscript()).permissions["req-1"];
+      if (!view) throw new Error("no view");
+      return view;
+    };
+    const { rerender } = render(<PermissionCard request={fold([request])} onAnswer={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Allow once" })).toBeEnabled();
+
+    rerender(<PermissionCard request={fold([request, decided("server")])} onAnswer={vi.fn()} />);
+
+    expectClosed(screen.getByRole("region"), "Denied: hub web went down");
+  });
+
+  it("shows a request with no decision as closed when its session ends live", () => {
+    expectClosed(cardAfter([request, ended]), "Denied: the session closed");
+  });
+
+  it("shows a request with no decision as closed when an ended session is reloaded", () => {
+    expectClosed(
+      cardAfter([request], (state) =>
+        applySnapshot(state, anAgentSession({ status: "ended", open_permission: null })),
+      ),
+      "Denied: the session closed",
+    );
+  });
+
+  it("keeps the decision record over the closed reading when it comes after the end", () => {
+    expectClosed(cardAfter([request, ended, decided("server")]), "Denied: hub web went down");
   });
 });
