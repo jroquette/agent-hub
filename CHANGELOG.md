@@ -11,6 +11,12 @@ Entries before 0.11.0 were written afterwards from the merged PR titles.
 
 ## [Unreleased]
 
+### Changed
+
+- The workflow skills ask the owner's decisions through `AskUserQuestion` (a card in `hub web`, a picker in a
+  terminal) instead of chat text (AGH-908), so a session that waits on the owner shows a card and stays open. A hub
+  gets them when it bumps `platform.version` and runs `hub sync`.
+
 ## [0.39.0] - 2026-11-16
 
 ### Changed
