@@ -738,7 +738,10 @@ in [design/agent-sessions.md](design/agent-sessions.md)):
 - **Data.** Only these sessions' conversations are stored, in the `hub web` database, redacted before storage, kept
   30 days after the session ends (or deleted at once); the owner's live view is not redacted, a reload shows the
   stored copy. No server log line holds conversation text. Cloud sessions are link-out guidance through the CLI
-  (`claude --cloud`, `--teleport`); the platform never calls claude.ai itself.
+  (`claude --cloud`, `--teleport`); the platform never calls claude.ai itself. The log also keeps what a restart
+  needs ([ADR 0071](adr/0071-sessions-reopen-after-hub-web-restart.md)): the `close` body's `before` (`waiting`,
+  `busy` or `idle`), the `permission.decision` that denies a request left open `by: server`, and the
+  `user.message` `by: server` that reopens a session.
 
 **Sessions and chat (AGH-234, [ADR 0033](adr/0033-sessions-and-chat-interaction-model.md)).** One Sessions screen
 replaces Live sessions and the separate list of driven sessions (design in
