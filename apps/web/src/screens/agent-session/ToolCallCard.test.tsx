@@ -203,6 +203,7 @@ function aRequest(overrides: Partial<PermissionView> = {}): PermissionView {
     deadlineAt: null,
     decision: null,
     redacted: false,
+    reason: null,
     ...overrides,
   };
 }

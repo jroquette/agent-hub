@@ -128,6 +128,8 @@ export interface PermissionView {
   deadlineAt: string | null;
   decision: PermissionDecisionView | null;
   redacted: boolean;
+  /** Why the hook that asked did; `[hub guard] …` marks a guard card (ADR 0070). */
+  reason: string | null;
 }
 
 export interface TodoView {
@@ -741,6 +743,7 @@ function applyPermissionRequest(state: TranscriptState, record: LogRecord): Tran
     deadlineAt: known?.deadlineAt ?? null,
     decision: known?.decision ?? null,
     redacted: isRedacted(summary),
+    reason: str(body, "reason"),
   });
 }
 
@@ -1246,6 +1249,7 @@ export function applySnapshot(state: TranscriptState, session: AgentSession): Tr
     deadlineAt: open.deadline_at,
     decision: known?.decision ?? null,
     redacted: false,
+    reason: open.reason ?? null,
   });
 }
 

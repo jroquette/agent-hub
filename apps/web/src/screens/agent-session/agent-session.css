@@ -870,6 +870,10 @@
   font-size: 13px;
   color: var(--text-muted);
 }
+.as-perm-reason {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
 .as-perm-badge {
   flex: none;
   display: inline-flex;
