@@ -1615,6 +1615,11 @@
   line-height: 16px;
   color: var(--text-subtle);
 }
+.as-new-limit {
+  margin: var(--space-1) 0 0;
+  padding-left: var(--space-4);
+  color: var(--text-muted);
+}
 .as-new-hint[data-warn] {
   color: var(--failed);
 }

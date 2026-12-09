@@ -34,12 +34,13 @@ from agent_hub.core.agent_sessions.driver import (
     TextBlock,
     TextDelta,
     ToolCall,
+    ToolResult,
     TurnResult,
 )
-from agent_hub.core.agent_sessions.errors import SessionTerminalError
+from agent_hub.core.agent_sessions.errors import PermissionAnsweredError, SessionTerminalError
 from agent_hub.core.sessions.session import TokenUsage
 from agent_hub.core.testing.builders import a_png_bytes
-from agent_hub.core.testing.session_driver_fakes import Hold, Turn
+from agent_hub.core.testing.session_driver_fakes import BackgroundRequest, Hold, Turn
 
 # How long any one event may take to arrive, and how long "nothing comes" is watched.
 BOUND_SECONDS = 10.0
@@ -65,19 +66,22 @@ class ContractScenario:
     """The conversation the suite drives: a session spec and one scripted turn per prompt.
 
     ``hello`` streams text; ``ask`` asks permission for ``Bash`` before it answers; ``slow``
-    streams one delta and then works until interrupted.
+    streams one delta and then works until interrupted; ``subagent`` has a background agent ask
+    permission for ``Bash`` and ends the turn before the answer, which then runs the tool.
     """
 
     spec: StartSpec
     hello: str
     ask: str
     slow: str
+    subagent: str
     replies: Mapping[str, Turn] = field(default_factory=dict)
 
 
 def contract_scenario(cwd: str = "/hubs/demo-hub") -> ContractScenario:
     """The standard scenario, in ``cwd``."""
     hello, ask, slow = "Say hello.", "Show the git status.", "Work on it slowly."
+    subagent = "Check the log in the background."
     request = PermissionRequest(
         request_id="contract-req-1",
         tool="Bash",
@@ -95,11 +99,19 @@ def contract_scenario(cwd: str = "/hubs/demo-hub") -> ContractScenario:
             ),
         ),
     )
+    background = PermissionRequest(
+        request_id="contract-req-2",
+        tool="Bash",
+        input={"command": "git log -1", "description": "Show the last commit"},
+    )
+    # The tool use id the stub CLI gives this request's tool (``toolu_`` and the request id).
+    ran = ToolResult(tool_use_id="toolu_contract_req_2", content="ok")
     return ContractScenario(
         spec=StartSpec(cwd=cwd, mode="default", model="sonnet"),
         hello=hello,
         ask=ask,
         slow=slow,
+        subagent=subagent,
         replies={
             hello: (
                 TextDelta(block=0, index=0, text="Hel"),
@@ -114,6 +126,7 @@ def contract_scenario(cwd: str = "/hubs/demo-hub") -> ContractScenario:
                 TextBlock(block=0, text="Done."),
                 HELLO_RESULT,
             ),
+            subagent: (BackgroundRequest(background, then=(ran,)), HELLO_RESULT),
         },
     )
 
@@ -263,6 +276,42 @@ class SessionDriverContract:
             rest = await pump.turn()
 
         _check(_kinds(rest)[-1] == "result", f"the answered turn finishes, got {_kinds(rest)}")
+
+    async def test_answers_subagent_request_after_turn_end_when_result_comes_first(
+        self, session_driver: SessionDriver, scenario: ContractScenario
+    ) -> None:
+        async with _session(session_driver, scenario) as (handle, pump):
+            await session_driver.send(handle, scenario.subagent)
+            turn = await pump.turn()
+            requests = [event for event in turn if isinstance(event, PermissionRequest)]
+            _check(len(requests) == 1, f"the subagent asks before the result, got {_kinds(turn)}")
+            _check(isinstance(turn[-1], TurnResult), f"the turn ends unanswered: {_kinds(turn)}")
+            for request in requests:
+                await session_driver.answer_permission(handle, request.request_id, Allow())
+            follow_up = await pump.next()
+
+        _check(
+            isinstance(follow_up, ToolResult) and not follow_up.is_error,
+            f"the answer reaches the subagent and its tool runs, got {follow_up}",
+        )
+
+    async def test_denies_open_request_when_interrupted_between_turns(
+        self, session_driver: SessionDriver, scenario: ContractScenario
+    ) -> None:
+        async with _session(session_driver, scenario) as (handle, pump):
+            await session_driver.send(handle, scenario.subagent)
+            turn = await pump.turn()
+            requests = [event for event in turn if isinstance(event, PermissionRequest)]
+            await session_driver.interrupt(handle)
+            refused = 0
+            for request in requests:
+                try:
+                    await session_driver.answer_permission(handle, request.request_id, Allow())
+                except PermissionAnsweredError:
+                    refused += 1
+
+        _check(len(requests) == 1, f"the subagent asks before the result, got {_kinds(turn)}")
+        _check(refused == 1, "the interrupt denied the request left open after the turn")
 
     async def test_ends_turn_aborted_when_interrupted(
         self, session_driver: SessionDriver, scenario: ContractScenario

@@ -4,8 +4,12 @@ Each user message plays one scripted turn: the turn scripted for that exact text
 (``replies``), else the next of ``turns``, else one ``TextBlock("ok")``. A turn is a list of
 ``DriverEvent``s and ``Hold``s; the first turn opens with ``InitEvent``, and a turn without its
 own ``TurnResult`` ends with ``DEFAULT_RESULT``. A ``PermissionRequest`` parks the turn until
-``answer_permission``; a ``Hold`` parks it until ``release``. ``interrupt`` denies what is
-parked and ends the turn with ``ABORTED_TERMINAL_REASON``; ``close`` and ``fail_with`` end the
+``answer_permission``; a ``BackgroundRequest`` (a subagent's) is yielded and stays open
+without parking the turn, so the turn can end before its answer, and its ``then`` events play
+once it is answered (after the running turn, if one runs); a scripted
+``PermissionClosed`` drops its request, so a later answer raises. A ``Hold`` parks the turn until
+``release``. ``interrupt`` denies what is
+open and ends the turn with ``ABORTED_TERMINAL_REASON``; ``close`` and ``fail_with`` end the
 process (``Exited``). Every command is logged in ``calls``; every answer in ``answers``.
 """
 
@@ -28,6 +32,7 @@ from agent_hub.core.agent_sessions.driver import (
     Exited,
     InitEvent,
     PastSession,
+    PermissionClosed,
     PermissionMode,
     PermissionRequest,
     StartSpec,
@@ -69,7 +74,18 @@ class Hold:
     """A scripted pause: the turn waits here until released, interrupted or closed."""
 
 
-type ScriptItem = DriverEvent | Hold
+@dataclass(frozen=True)
+class BackgroundRequest:
+    """A scripted request the turn yields without waiting on it; it stays open past the turn.
+
+    ``then`` is what the subagent does once the request is answered (e.g. its tool's result).
+    """
+
+    request: PermissionRequest
+    then: tuple[DriverEvent, ...] = ()
+
+
+type ScriptItem = DriverEvent | Hold | BackgroundRequest
 type Turn = Sequence[ScriptItem]
 
 
@@ -94,10 +110,14 @@ class _Live:
 
     spec: StartSpec
     session_id: str
-    inbox: asyncio.Queue[str | None] = field(default_factory=asyncio.Queue)
+    # A message to play a turn for, a background request's follow-up events, or None to stop.
+    inbox: asyncio.Queue[str | tuple[DriverEvent, ...] | None] = field(
+        default_factory=asyncio.Queue
+    )
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     pending: dict[str, asyncio.Future[DriverAnswer]] = field(default_factory=dict)
     answered: set[str] = field(default_factory=set)
+    follow_ups: dict[str, tuple[DriverEvent, ...]] = field(default_factory=dict)
     initialized: bool = False
     in_turn: bool = False
     interrupted: bool = False
@@ -110,6 +130,7 @@ class _Live:
                 future.set_result(Deny(message=message))
             self.answered.add(request_id)
         self.pending.clear()
+        self.follow_ups.clear()
 
 
 class InMemorySessionDriver:
@@ -157,12 +178,13 @@ class InMemorySessionDriver:
         live.inbox.put_nowait(text)
 
     async def interrupt(self, handle: DriverHandle) -> None:
-        """Deny what is parked and end the running turn; nothing between turns."""
+        """Deny what is parked (a request left open after its turn included) and end the
+        running turn; between turns only the denial."""
         live = self._open(handle, "interrupt")
+        live.deny_pending(INTERRUPTED)
         if not live.in_turn:
             return
         live.interrupted = True
-        live.deny_pending(INTERRUPTED)
         live.wake.set()
 
     async def stop_task(self, handle: DriverHandle, task_id: str) -> None:
@@ -182,6 +204,9 @@ class InMemorySessionDriver:
         live.answered.add(request_id)
         self.answers[request_id] = answer
         future.set_result(answer)
+        follow_up = live.follow_ups.pop(request_id, ())
+        if follow_up:
+            live.inbox.put_nowait(follow_up)
 
     async def set_mode(self, handle: DriverHandle, mode: PermissionMode) -> None:
         """Record the new mode."""
@@ -219,10 +244,14 @@ class InMemorySessionDriver:
         """The session's events: a turn per message, ``Exited`` last."""
         live = self._live(handle)
         while live.stop is None:
-            text = await live.inbox.get()
-            if text is None or live.stop is not None:
+            item = await live.inbox.get()
+            if item is None or live.stop is not None:
                 break
-            async for event in self._turn(live, text):
+            if isinstance(item, tuple):
+                for event in item:
+                    yield event
+                continue
+            async for event in self._turn(live, item):
                 yield event
         if live.stop is not None and live.stop.message is not None:
             yield DriverError(message=live.stop.message)
@@ -247,20 +276,38 @@ class InMemorySessionDriver:
         for item in self._script_for(text):
             if live.stop is not None or live.interrupted:
                 break
-            if isinstance(item, Hold):
-                await self._hold(live)
+            event, parked = await self._prepare(live, item)
+            if event is None:
                 continue
-            parked = self._park(live, item) if isinstance(item, PermissionRequest) else None
-            yield item
+            yield event
             if parked is not None:
                 await parked
-            if isinstance(item, TurnResult):
+            if isinstance(event, TurnResult):
                 ended = True
                 break
         live.in_turn = False
         if live.stop is None and not ended:
             yield ABORTED_RESULT if live.interrupted else DEFAULT_RESULT
         live.interrupted = False
+
+    async def _prepare(
+        self, live: _Live, item: ScriptItem
+    ) -> tuple[DriverEvent | None, asyncio.Future[DriverAnswer] | None]:
+        """The event ``item`` plays (None for a ``Hold``) and the answer the turn waits on."""
+        match item:
+            case Hold():
+                await self._hold(live)
+                return None, None
+            case BackgroundRequest(request=request, then=then):
+                self._park(live, request)
+                if then:
+                    live.follow_ups[request.request_id] = then
+                return request, None
+            case PermissionRequest():
+                return item, self._park(live, item)
+            case PermissionClosed(request_id=request_id):
+                self._drop(live, request_id)
+        return item, None
 
     def _script_for(self, text: str) -> Turn:
         if text in self._replies:
@@ -275,6 +322,14 @@ class InMemorySessionDriver:
         future: asyncio.Future[DriverAnswer] = asyncio.get_running_loop().create_future()
         live.pending[request.request_id] = future
         return future
+
+    @staticmethod
+    def _drop(live: _Live, request_id: str) -> None:
+        live.follow_ups.pop(request_id, None)
+        future = live.pending.pop(request_id, None)
+        if future is not None:
+            future.cancel()
+            live.answered.add(request_id)
 
     @staticmethod
     async def _hold(live: _Live) -> None:

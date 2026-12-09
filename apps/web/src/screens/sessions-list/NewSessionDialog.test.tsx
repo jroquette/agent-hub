@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiProblem } from "../../lib/api";
@@ -329,6 +330,51 @@ describe("NewSessionDialog (new-session)", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Too many sessions: At most 4 live");
     await userEvent.keyboard("{Escape}");
     expect(props.onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("limit refusal lists sessions: the detail, then each one's title, status and link", () => {
+    const error = new ApiProblem({
+      status: 429,
+      title: "Too many live agent sessions",
+      detail: "2 sessions open, all busy or waiting for you",
+      sessions: [
+        { id: "as-1", title: "Fix the login", status: "waiting_permission" },
+        { id: "as-2", title: null, status: "running" },
+      ],
+    });
+    const props: NewSessionDialogProps = {
+      project: "agent-hub",
+      workdirs: [aWorkdir()],
+      capabilities: aCapabilities(),
+      pending: false,
+      error,
+      onSubmit: vi.fn(),
+      onCancel: vi.fn(),
+    };
+    render(
+      <MemoryRouter>
+        <NewSessionDialog {...props} />
+      </MemoryRouter>,
+    );
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Too many live agent sessions: 2 sessions open, all busy or waiting for you",
+    );
+    const list = within(alert).getByRole("list", { name: "Open sessions" });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "Fix the login · Waiting for you",
+      "Untitled session · Running",
+    ]);
+    expect(within(list).getByRole("link", { name: "Fix the login" })).toHaveAttribute(
+      "href",
+      "/agent-sessions/as-1",
+    );
+    expect(within(list).getByRole("link", { name: "Untitled session" })).toHaveAttribute(
+      "href",
+      "/agent-sessions/as-2",
+    );
   });
 
   it("says why it cannot start when the machine has no claude", () => {

@@ -13,8 +13,10 @@ from agent_hub.claude_sessions.testing.scenarios import (
     RECORD_ENV,
     SCENARIO_ENV,
     ResultStep,
+    ResultWhileParkedStep,
     Scenario,
     TextStep,
+    ToolStep,
     held_turn,
     permission_turn,
     read_records,
@@ -141,6 +143,35 @@ def test_parks_permission_until_answered_when_protocol_tool_needs_approval(tmp_p
     tool_result = _of(answered, "user")[0]["message"]["content"][0]
     assert (tool_result["content"], tool_result["is_error"]) == ("ok", False)
     assert _of(answered, "result")[0]["terminal_reason"] == "completed"
+
+
+def test_answers_parked_request_when_result_already_sent(tmp_path: Path) -> None:
+    tool = ToolStep(name="Bash", input={"command": "git log -1"}, tool_use_id="toolu_agent")
+    scenario = Scenario(turns=[[ResultWhileParkedStep(tool=tool), ResultStep()]])
+    allow = _answer("stub-permission-1", {"behavior": "allow", "updatedInput": {}})
+
+    _, out = _run(tmp_path, STREAM + PROMPTS, [_user("spawn"), allow], scenario=scenario)
+
+    assert [m["type"] for m in out] == ["system", "assistant", "control_request", "result", "user"]
+    assert out[2]["request_id"] == "stub-permission-1"
+    assert out[3]["terminal_reason"] == "completed"
+    tool_result = out[4]["message"]["content"][0]
+    assert (tool_result["tool_use_id"], tool_result["content"], tool_result["is_error"]) == (
+        "toolu_agent",
+        "ok",
+        False,
+    )
+
+
+def test_ignores_second_answer_when_parked_request_already_answered(tmp_path: Path) -> None:
+    tool = ToolStep(name="Bash", input={"command": "git log -1"})
+    scenario = Scenario(turns=[[ResultWhileParkedStep(tool=tool)]])
+    deny = _answer("stub-permission-1", {"behavior": "deny", "message": "not now"})
+
+    _, out = _run(tmp_path, STREAM + PROMPTS, [_user("spawn"), deny, deny], scenario=scenario)
+
+    results = [m["message"]["content"][0] for m in _of(out, "user")]
+    assert [(r["content"], r["is_error"]) for r in results] == [("not now", True)]
 
 
 def test_reports_denial_when_permission_denied(tmp_path: Path) -> None:

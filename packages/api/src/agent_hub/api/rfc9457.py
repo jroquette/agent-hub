@@ -602,12 +602,18 @@ def _session_busy_problem(_: SessionBusyError) -> Problem:
 
 
 def _live_limit_problem(error: LiveLimitError) -> Problem:
+    """Every live session is busy or waiting for the owner (AC-11): ``sessions`` lists them, so
+    the owner sees which one to close."""
+    sessions: list[JsonValue] = [
+        {"id": session.id, "title": session.title, "status": str(session.status)}
+        for session in error.sessions
+    ]
     return _agent_session_problem(
         429,
         "limit",
         "Too many live agent sessions",
-        detail=f"At most {error.limit} agent sessions can be live; close one to start another.",
-        members={"limit": error.limit},
+        detail=f"{error.limit} sessions open, all busy or waiting for you",
+        members={"limit": error.limit, "sessions": sessions},
     )
 
 

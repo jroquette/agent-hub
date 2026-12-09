@@ -22,6 +22,7 @@ from agent_hub.core.agent_sessions.driver import (
     Allow,
     Deny,
     DriverEvent,
+    PermissionClosed,
     PermissionRequest,
     PermissionSuggestion,
 )
@@ -187,7 +188,7 @@ async def test_denies_parked_when_interrupted() -> None:
         probe.bridge.answer("toolu_1", Allow())
 
 
-async def test_forgets_request_when_cli_cancels_it() -> None:
+async def test_holds_request_closed_when_cli_cancels_it() -> None:
     probe = Bridge()
     asked = probe.ask("Bash", {}, _context("toolu_1"))
     await probe.request()
@@ -195,9 +196,38 @@ async def test_forgets_request_when_cli_cancels_it() -> None:
     asked.cancel()
     await asyncio.gather(asked, return_exceptions=True)
 
+    # A click that comes after the CLI's cancel finds the request closed, not unknown.
     assert probe.bridge.pending() == ()
-    with pytest.raises(UnknownPermissionError):
+    with pytest.raises(PermissionAnsweredError):
         probe.bridge.answer("toolu_1", Allow())
+
+
+async def test_emits_closed_when_cli_cancels_parked_request() -> None:
+    probe = Bridge()
+    asked = probe.ask("Bash", {}, _context("toolu_1"))
+    await probe.request()
+
+    asked.cancel()
+    await asyncio.gather(asked, return_exceptions=True)
+
+    assert asked.cancelled()
+    assert probe.events[1:] == [PermissionClosed(request_id="toolu_1")]
+
+
+async def test_emits_no_closed_when_cli_cancels_answered_request() -> None:
+    probe = Bridge()
+    answered = probe.ask("Bash", {}, _context("toolu_1"))
+    denied = probe.ask("Write", {}, _context("toolu_2"))
+    while len(probe.events) < 2:
+        await asyncio.sleep(0)
+
+    probe.bridge.answer("toolu_1", Allow())
+    probe.bridge.deny_all(INTERRUPTED)
+    answered.cancel()
+    denied.cancel()
+    await asyncio.gather(answered, denied, return_exceptions=True)
+
+    assert not any(isinstance(event, PermissionClosed) for event in probe.events)
 
 
 BYPASS = PermissionUpdate(type="setMode", mode="bypassPermissions", destination="localSettings")

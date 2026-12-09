@@ -6,6 +6,7 @@ from agent_hub.core.agent_sessions.driver import (
     DriverAnswer,
     DriverEvent,
     DriverImage,
+    PermissionClosed,
     PermissionMode,
     PermissionRequest,
     StartSpec,
@@ -33,6 +34,12 @@ def test_parses_event_when_kind_known() -> None:
 def test_refuses_event_when_field_unknown() -> None:
     with pytest.raises(ValidationError):
         EVENTS.validate_python({"kind": "thinking", "text": "x", "shell": "rm -rf /"})
+
+
+def test_parses_permission_closed_when_cli_cancels_request() -> None:
+    event = EVENTS.validate_python({"kind": "permission.closed", "request_id": "req-1"})
+
+    assert event == PermissionClosed(request_id="req-1")
 
 
 def test_keeps_request_kind_apart_when_permission_request_parsed() -> None:

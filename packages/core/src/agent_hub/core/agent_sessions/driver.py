@@ -15,6 +15,8 @@ Driver semantics every implementation keeps (``SessionDriverContract`` checks th
   ``terminal_reason`` is ``ABORTED_TERMINAL_REASON``.
 - A ``PermissionRequest`` parks the turn until ``answer_permission`` (or ``interrupt`` or
   ``close``, which deny it).
+- A ``PermissionClosed`` says the CLI cancelled a parked request itself; it is never a record of
+  its own (control closes the request with a ``permission.decision``).
 - ``close`` is idempotent: it denies what is pending, ends the process, and ``events`` yields
   ``Exited`` and stops. Any other command on a closed handle raises ``SessionTerminalError``.
 - ``events`` has one consumer per handle and ends after ``Exited``.
@@ -272,6 +274,13 @@ class PermissionRequest(DriverModel):
     reason: str | None = None
 
 
+class PermissionClosed(DriverModel):
+    """The CLI cancelled the parked request ``request_id`` (P5); no answer is awaited any more."""
+
+    kind: Literal["permission.closed"] = "permission.closed"
+    request_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+
+
 class TurnResult(DriverModel):
     """A turn ended: how (``subtype``, ``terminal_reason``), its estimated cost and tokens."""
 
@@ -309,6 +318,7 @@ type DriverEvent = Annotated[
     | Todos
     | TaskEvent
     | PermissionRequest
+    | PermissionClosed
     | TurnResult
     | DriverError
     | Exited,

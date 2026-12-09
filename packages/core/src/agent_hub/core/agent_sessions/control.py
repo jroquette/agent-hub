@@ -18,6 +18,9 @@ and the subscribers (S4, E8).
   ``failed``): requests still open are denied ``by: closed``, a ``close`` record names the
   reason, the store row becomes final, then the driver is closed. The process's own exit ends
   it too (``failed`` with an ``error`` record when its code is not 0).
+- A request outlives its turn (a subagent's) and ends with exactly one ``permission.decision``:
+  the owner's answer, its deadline, an interrupt, the session's end, or the CLI cancelling it
+  (``PermissionClosed``, logged ``by: closed``).
 - No wall clock in here (P9): ``sweep(now)`` applies permission deadlines, idle timeouts and
   retention; the clock is injected.
 - The session's title becomes the one Claude Code gave it (its ``ai-title``, or the user's
@@ -86,11 +89,15 @@ from agent_hub.core.agent_sessions.driver import (
     Exited,
     InitEvent,
     PastSession,
+    PermissionClosed,
     PermissionRequest,
     SessionDriver,
     StartSpec,
     TaskEvent,
+    TextBlock,
     TextDelta,
+    Thinking,
+    Todos,
     ToolAccess,
     ToolCall,
     ToolResult,
@@ -98,6 +105,7 @@ from agent_hub.core.agent_sessions.driver import (
 )
 from agent_hub.core.agent_sessions.errors import (
     AgentSessionNotFoundError,
+    LimitedSession,
     LiveLimitError,
     LogFullError,
     MessageTooLargeError,
@@ -1034,7 +1042,13 @@ class AgentSessionControl:
             # Stored before the driver goes on, as ``interrupt`` does: the turn's own status
             # writes then always come after this one.
             await self._sync(live)
-            await self._driver.answer_permission(live.handle, request_id, answer)
+            try:
+                await self._driver.answer_permission(live.handle, request_id, answer)
+            except PermissionAnsweredError, UnknownPermissionError:
+                # The CLI cancelled the request just before the click: the logged decision is
+                # its one record, its ``PermissionClosed`` finds it closed, and a plan
+                # approval's mode no longer applies.
+                return self._marked(live.view())
             if decision.mode is not None:
                 await self._driver.set_mode(live.handle, decision.mode)
                 await self._emit(
@@ -1149,7 +1163,8 @@ class AgentSessionControl:
     async def _free_slot(self) -> None:
         """At the live limit, end the local session idle the longest ``idle_timeout``, as the
         sweep later would: a message reopens it in place. The limit refuses only when every live
-        session is busy (running, a request open) or a cloud one, which cannot be reopened."""
+        session is busy (running, a request open, a task running) or a cloud one, which cannot be
+        reopened; the refusal lists the live local sessions, for the owner to pick one to close."""
         waiting = [
             (live.idle_since, live)
             for live in self._live.values()
@@ -1161,7 +1176,12 @@ class AgentSessionControl:
             and live.idle_since is not None
         ]
         if not waiting:
-            raise LiveLimitError(limit=self._limits.sessions_max)
+            sessions = [
+                LimitedSession(id=live.id, title=live.session.title, status=live.state.status)
+                for live in self._live.values()
+                if not live.ended and live.session.kind == "local"
+            ]
+            raise LiveLimitError(limit=self._limits.sessions_max, sessions=sessions)
         _, oldest = min(waiting, key=lambda pair: pair[0])
         await asyncio.shield(self._ending(oldest, EndReason.IDLE_TIMEOUT, by="server"))
 
@@ -1435,14 +1455,25 @@ class AgentSessionControl:
             if changed:
                 await live.publish(StatusFrame(status=state.status, end_reason=state.end_reason))
 
-    async def _close_request(self, live: LiveSession, request_id: str) -> None:
-        """Deny an open request because the session closes or is interrupted (``by: closed``);
-        the driver denies it itself."""
-        live.requests.pop(request_id, None)
+    async def _close_request(self, live: LiveSession, request_id: str) -> bool:
+        """Deny an open request because the session closes, is interrupted or the CLI dropped
+        it (``by: closed``); the driver denies it itself. False when it was not open, so a
+        request never gets a second decision."""
+        if live.requests.pop(request_id, None) is None:
+            return False
         live.answered.add(request_id)
         body = PermissionDecisionBody(request_id=request_id, decision="deny").as_body()
         body["message"] = closed_answer().message
         await self._emit(live, "permission.decision", body, by="closed", reserved=True)
+        return True
+
+    async def _on_closed(self, live: LiveSession, request_id: str) -> None:
+        """The CLI cancelled a parked request (P5): it ends denied ``by: closed``; a request
+        no longer open is left as it is."""
+        if live.ended or not await self._close_request(live, request_id):
+            return
+        live.state = apply(live.state, Answer(request_id=request_id))
+        await self._sync(live)
 
     async def _time_out(self, live: LiveSession, request_id: str) -> None:
         """Deny a request nobody answered before its deadline (AC-165.28)."""
@@ -1539,10 +1570,22 @@ class AgentSessionControl:
                 await self._on_init(live, event)
             case PermissionRequest():
                 await self._on_permission(live, event)
+            case PermissionClosed(request_id=request_id):
+                await self._on_closed(live, request_id)
             case TurnResult():
                 await self._on_result(live, event)
             case Exited(code=code):
                 await self._on_exit(live, code)
+            case _:
+                await self._record_event(live, event)
+
+    async def _record_event(
+        self,
+        live: LiveSession,
+        event: TextBlock | Thinking | ToolCall | ToolResult | Todos | TaskEvent | DriverError,
+    ) -> None:
+        """Log an event that is only a record of its own kind."""
+        match event:
             case ToolCall():
                 await self._emit(live, "tool.call", await _tool_call_record(event), by="driver")
             case DriverError():
@@ -1612,10 +1655,8 @@ class AgentSessionControl:
         await self._sync(live)
 
     async def _on_result(self, live: LiveSession, result: TurnResult) -> None:
+        # A request still open (a subagent's) outlives the turn: it ends with its own decision.
         await self._emit(live, "result", _event_body(result), by="driver")
-        for request_id in list(live.requests):  # the driver ended the turn with them
-            live.requests.pop(request_id)
-            live.answered.add(request_id)
         session = live.session
         fields: AgentSessionFields = {
             "cost_usd": self._session_cost(live, result.cost_usd),
