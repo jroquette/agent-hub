@@ -287,7 +287,7 @@ def test_answers_409_busy_when_send_after_interrupt_pending(recorded_app: Any) -
 def test_answers_429_naming_limit_when_concurrency_limit_reached(
     recorded_app: Any,
 ) -> None:
-    recorded_app.control.failures["create"] = LiveLimitError(limit=2)
+    recorded_app.control.failures["create"] = LiveLimitError(limit=2, sessions=())
 
     response = recorded_app.client.post(BASE, json=CREATE)
 

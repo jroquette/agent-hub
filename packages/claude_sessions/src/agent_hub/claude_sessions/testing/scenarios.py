@@ -56,6 +56,15 @@ class ToolStep(_Frozen):
     decision_reason: str | None = None
 
 
+class ResultWhileParkedStep(_Frozen):
+    """A background subagent's ``tool``: its ``tool_use`` and ``can_use_tool`` request, which the
+    turn does not wait on, so the turn's result can come while the request is still parked; the
+    answer, whenever it comes, still produces the tool's result."""
+
+    kind: Literal["result_while_parked"] = "result_while_parked"
+    tool: ToolStep
+
+
 class HoldStep(_Frozen):
     """The turn stays open (a long stream or tool) until an interrupt ends it."""
 
@@ -76,7 +85,8 @@ class ResultStep(_Frozen):
 
 
 Step = Annotated[
-    DeltaStep | TextStep | ToolStep | HoldStep | ResultStep, Field(discriminator="kind")
+    DeltaStep | TextStep | ToolStep | ResultWhileParkedStep | HoldStep | ResultStep,
+    Field(discriminator="kind"),
 ]
 
 

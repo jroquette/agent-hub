@@ -16,6 +16,22 @@ import {
 
 export type ProblemDetails = components["schemas"]["ProblemDetails"];
 
+type AgentSessionStatus = components["schemas"]["AgentSessionStatus"];
+const AGENT_SESSION_STATUSES: readonly string[] = [
+  "running",
+  "idle",
+  "waiting_permission",
+  "ended",
+  "failed",
+] satisfies AgentSessionStatus[];
+
+/** A live session the session limit's refusal names (AC-11): every one busy or waiting. */
+export interface LimitedSession {
+  id: string;
+  title: string | null;
+  status: AgentSessionStatus;
+}
+
 type Operation<P extends keyof paths, M extends "get" | "post" | "put" | "delete"> = NonNullable<
   paths[P][M]
 >;
@@ -88,6 +104,8 @@ export class ApiProblem extends Error {
   /** The extension member `published`: true when a failed Publish still landed the item (its
    * draft stayed, AGH-298), so the draft is spent. */
   readonly published: boolean;
+  /** The extension member `sessions` of the session limit's 429: the sessions that hold it. */
+  readonly sessions: readonly LimitedSession[];
 
   constructor(problem: {
     status: number;
@@ -99,6 +117,7 @@ export class ApiProblem extends Error {
     reason?: string | null | undefined;
     errors?: readonly { pointer: string; message: string }[] | undefined;
     published?: boolean | undefined;
+    sessions?: readonly LimitedSession[] | undefined;
   }) {
     super(problem.detail ? `${problem.title}: ${problem.detail}` : problem.title);
     this.name = "ApiProblem";
@@ -111,6 +130,7 @@ export class ApiProblem extends Error {
     this.reason = problem.reason ?? null;
     this.errors = problem.errors ?? [];
     this.published = problem.published ?? false;
+    this.sessions = problem.sessions ?? [];
   }
 }
 
@@ -143,6 +163,22 @@ function fieldErrors(body: object): { pointer: string; message: string }[] {
   });
 }
 
+function isStatus(value: unknown): value is AgentSessionStatus {
+  return typeof value === "string" && AGENT_SESSION_STATUSES.includes(value);
+}
+
+/** The limit's `sessions` member, keeping only the well-formed entries. */
+function limitedSessions(body: object): LimitedSession[] {
+  const raw = (body as { sessions?: unknown }).sessions;
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((item: unknown) => {
+    if (typeof item !== "object" || item === null) return [];
+    const { id, title, status } = item as { id?: unknown; title?: unknown; status?: unknown };
+    if (typeof id !== "string" || !isStatus(status)) return [];
+    return [{ id, title: typeof title === "string" ? title : null, status }];
+  });
+}
+
 function problemFrom(response: Response, body: unknown): ApiProblem {
   if (isProblemBody(body)) {
     return new ApiProblem({
@@ -155,6 +191,7 @@ function problemFrom(response: Response, body: unknown): ApiProblem {
       reason: typeof body.reason === "string" ? body.reason : null,
       errors: fieldErrors(body),
       published: body.published === true,
+      sessions: limitedSessions(body),
     });
   }
   return new ApiProblem({

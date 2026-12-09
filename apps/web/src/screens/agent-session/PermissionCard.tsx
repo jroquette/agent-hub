@@ -104,6 +104,8 @@ function outcomeOf(
   if (decision.by === "timeout")
     return { text: "Denied: no answer before the deadline", tone: "deny" };
   if (decision.by === "closed") return { text: "Denied: the session closed", tone: "deny" };
+  // Hub web stopped with the request open and denied it on the way back (AC-8).
+  if (decision.by === "server") return { text: "Denied: hub web went down", tone: "deny" };
   const said = decision.message ? `: ${decision.message}` : "";
   if (kind === "ask_user_question")
     return decision.decision === "deny"

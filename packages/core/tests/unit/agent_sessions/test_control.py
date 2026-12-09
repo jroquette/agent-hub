@@ -36,6 +36,7 @@ from agent_hub.core.agent_sessions.driver import (
     DriverHandle,
     DriverImage,
     PastSession,
+    PermissionClosed,
     PermissionRequest,
     PermissionSuggestion,
     StartSpec,
@@ -52,6 +53,7 @@ from agent_hub.core.agent_sessions.errors import (
     InvalidMessageFileError,
     InvalidScreenshotError,
     InvalidWorkdirError,
+    LimitedSession,
     LiveLimitError,
     LogFullError,
     MessageTooLargeError,
@@ -74,8 +76,13 @@ from agent_hub.core.testing.agent_session_rig import HUB_PATH, START, WEB_URL, R
 from agent_hub.core.testing.agent_session_store_fakes import InMemoryAgentSessionStore
 from agent_hub.core.testing.builders import a_png_bytes
 from agent_hub.core.testing.fakes import InMemoryEventStore
-from agent_hub.core.testing.read_model_builders import WORKDIR_ID, a_workdir
-from agent_hub.core.testing.session_driver_fakes import Hold, InMemorySessionDriver
+from agent_hub.core.testing.read_model_builders import WORKDIR_ID, a_permission_request, a_workdir
+from agent_hub.core.testing.session_driver_fakes import (
+    BackgroundRequest,
+    Hold,
+    InMemorySessionDriver,
+    Turn,
+)
 from agent_hub.core.testing.session_scenarios import a_session_events
 
 type MakeRig = Callable[..., Rig]
@@ -305,6 +312,75 @@ async def test_keeps_idle_session_with_running_task_when_limit_reached(
         await rig.create()
 
     assert (await rig.control.snapshot(first.id)).ended_at is None
+
+
+async def _busy_and_waiting(rig: Rig) -> tuple[AgentSession, AgentSession, AgentSession]:
+    """A session waiting on a request after its turn ended, a running one and an idle one with a
+    task running, in that order, each started a second after the one before."""
+    waiting = await rig.create("Spawn a subagent.")
+    await rig.until(lambda: "result" in rig.kinds(waiting.id))
+    await rig.until_status(waiting.id, "waiting_permission")
+    rig.clock.advance(1)
+    running = await rig.create("Work.")
+    rig.clock.advance(1)
+    tasked = await rig.create("Review.")
+    await rig.until_status(tasked.id, "idle")
+    rig.clock.advance(1)
+    return waiting, running, tasked
+
+
+LIMIT_REPLIES: dict[str, Turn] = {
+    "Spawn a subagent.": (
+        BackgroundRequest(a_permission_request(request_id="req-agent")),
+        TextBlock(block=0, text="spawned"),
+    ),
+    "Work.": (Hold(),),
+    "Review.": (TaskEvent(task_id="task-1", status="running", description="Review"),),
+}
+
+
+async def test_never_frees_waiting_or_busy_session_when_limit_reached(
+    make_rig: MakeRig,
+) -> None:
+    rig = make_rig(limits=SessionLimits(sessions_max=4), replies=LIMIT_REPLIES)
+    kept = await _busy_and_waiting(rig)
+    idle = await rig.create()
+    rig.clock.advance(60)
+
+    await rig.create("Work.")
+    freed = await rig.until_status(idle.id, "ended")
+    with pytest.raises(LiveLimitError):
+        await rig.create()
+
+    assert freed.end_reason == EndReason.IDLE_TIMEOUT
+    snapshots = [await rig.control.snapshot(s.id) for s in kept]
+    assert [s.ended_at for s in snapshots] == [None, None, None]
+    assert [s.status for s in snapshots] == [
+        AgentSessionStatus.WAITING_PERMISSION,
+        AgentSessionStatus.RUNNING,
+        AgentSessionStatus.IDLE,
+    ]
+
+
+async def test_lists_sessions_when_limit_reached_and_every_session_busy_or_waiting(
+    make_rig: MakeRig,
+) -> None:
+    rig = make_rig(limits=SessionLimits(sessions_max=3), replies=LIMIT_REPLIES)
+    waiting, running, tasked = await _busy_and_waiting(rig)
+
+    with pytest.raises(LiveLimitError) as refused:
+        await rig.create()
+
+    assert refused.value.limit == 3
+    assert refused.value.sessions == (
+        LimitedSession(
+            id=waiting.id,
+            title="Spawn a subagent.",
+            status=AgentSessionStatus.WAITING_PERMISSION,
+        ),
+        LimitedSession(id=running.id, title="Work.", status=AgentSessionStatus.RUNNING),
+        LimitedSession(id=tasked.id, title="Review.", status=AgentSessionStatus.IDLE),
+    )
 
 
 async def test_reopens_session_ended_for_a_slot_when_message_sent(make_rig: MakeRig) -> None:
@@ -1154,6 +1230,230 @@ async def test_denies_pending_by_closed_when_interrupted(make_rig: MakeRig) -> N
 
     assert _decisions(rig) == [("closed", "deny")]
     assert rig.kinds(session_id)[3:6] == ["interrupt", "permission.decision", "result"]
+
+
+# Requests that outlive their turn (AC-7, AC-8): a subagent's request stays open past the turn's
+# result, takes its answer then, and every request ends with exactly one decision.
+
+SUBAGENT = a_permission_request(request_id="req-agent")
+OTHER = a_permission_request(request_id="req-other")
+SPAWN = "Spawn a subagent."
+SPAWN_TWO = "Spawn two subagents."
+OWN_ASK = "Ask in the turn."
+CANCEL = "Cancel the subagent."
+SPAWN_WORKING = "Spawn a subagent that runs its tool."
+SUBAGENT_RAN = ToolResult(tool_use_id="toolu_agent", content="ok")
+REQUEST_REPLIES: dict[str, Turn] = {
+    SPAWN: (BackgroundRequest(SUBAGENT), TextBlock(block=0, text="spawned")),
+    SPAWN_TWO: (BackgroundRequest(SUBAGENT), BackgroundRequest(OTHER)),
+    OWN_ASK: (SUBAGENT, TextBlock(block=0, text="done")),
+    CANCEL: (PermissionClosed(request_id=SUBAGENT.request_id),),
+    SPAWN_WORKING: (BackgroundRequest(SUBAGENT, then=(SUBAGENT_RAN,)),),
+}
+
+
+async def _open_after_turn_end(make_rig: MakeRig, prompt: str = SPAWN, **options: object) -> Rig:
+    """A session whose first turn ended (its ``result`` logged) with a subagent's request open."""
+    rig = make_rig(replies=REQUEST_REPLIES, **options)
+    created = await rig.create(prompt)
+    await rig.until(lambda: "result" in rig.kinds(created.id))
+    await rig.until_status(created.id, "waiting_permission")
+    return rig
+
+
+def _decisions_of(rig: Rig) -> dict[str, list[str | None]]:
+    """Who decided each request the session asked, in the log's order."""
+    records = rig.records(rig.created[0].id)
+    decided: dict[str, list[str | None]] = {
+        str(r.body["request_id"]): [] for r in records if r.kind == "permission.request"
+    }
+    for record in records:
+        if record.kind == "permission.decision":
+            decided.setdefault(str(record.body["request_id"]), []).append(record.by)
+    return decided
+
+
+async def test_answers_subagent_request_after_turn_end_when_turn_ended_first(
+    make_rig: MakeRig,
+) -> None:
+    rig = await _open_after_turn_end(make_rig)
+    session_id = rig.created[0].id
+
+    answered = await rig.control.answer(
+        session_id, SUBAGENT.request_id, PermissionDecision(decision="allow")
+    )
+
+    assert answered.open_permission is None
+    assert answered.status == AgentSessionStatus.IDLE
+    assert rig.driver.answers == {SUBAGENT.request_id: Allow()}
+    assert _decisions(rig) == [("web", "allow")]
+
+
+async def test_stays_idle_when_subagent_runs_tool_after_turn_end(make_rig: MakeRig) -> None:
+    # Answered after its turn ended, the subagent runs its tool with no ``result`` behind it (as
+    # the stub CLI and the driver contract play it): that activity opens no turn, so the session
+    # stays idle and can still idle out, freeing its slot under the limit.
+    rig = await _open_after_turn_end(make_rig, SPAWN_WORKING, limits=SessionLimits(idle_seconds=2))
+    session_id = rig.created[0].id
+
+    await rig.control.answer(session_id, SUBAGENT.request_id, PermissionDecision(decision="allow"))
+    await rig.until(lambda: "tool.result" in rig.kinds(session_id))
+    after = await rig.control.snapshot(session_id)
+    await rig.control.sweep(rig.clock.advance(2))
+    ended = await rig.until_status(session_id, "ended")
+
+    assert after.status == AgentSessionStatus.IDLE
+    assert rig.kinds(session_id).count("result") == 1
+    assert ended.end_reason == EndReason.IDLE_TIMEOUT
+
+
+async def _answer(rig: Rig, session_id: str) -> None:
+    await rig.control.answer(session_id, SUBAGENT.request_id, PermissionDecision(decision="deny"))
+
+
+async def _time_out(rig: Rig, session_id: str) -> None:
+    await rig.control.sweep(rig.clock.advance(1))
+
+
+async def _close(rig: Rig, session_id: str) -> None:
+    await rig.control.close(session_id)
+
+
+async def _interrupt(rig: Rig, session_id: str) -> None:
+    await rig.control.interrupt(session_id)
+
+
+async def _cancel(rig: Rig, session_id: str) -> None:
+    await rig.control.send(session_id, SendMessage(text=CANCEL))
+    await rig.until(lambda: rig.kinds(session_id).count("result") == 2)
+
+
+async def _shut_down(rig: Rig, session_id: str) -> None:
+    await rig.control.shutdown()
+
+
+type RequestEnd = tuple[str, Callable[[Rig, str], Awaitable[None]], str]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        (SPAWN, _answer, "web"),
+        (OWN_ASK, _time_out, "timeout"),
+        (SPAWN, _time_out, "timeout"),  # a subagent's request has the same deadline (D5)
+        (SPAWN, _close, "closed"),
+        (SPAWN, _interrupt, "closed"),
+        (SPAWN, _cancel, "closed"),  # the CLI cancelled it (``PermissionClosed``)
+        (SPAWN, _shut_down, "server"),  # hub web stopped with it open (ADR 0071)
+    ],
+    ids=["answer", "timeout", "subagent-timeout", "close", "interrupt", "cli-closed", "shutdown"],
+)
+async def test_every_request_ends_with_a_decision_record_when_request_ends(
+    make_rig: MakeRig, case: RequestEnd
+) -> None:
+    prompt, end, by = case
+    limits = SessionLimits(permission_timeout_seconds=1)
+    rig = make_rig(replies=REQUEST_REPLIES, limits=limits)
+    created = await rig.create(prompt)
+    await rig.until_status(created.id, "waiting_permission")
+    if prompt == SPAWN:
+        await rig.until(lambda: "result" in rig.kinds(created.id))
+
+    await end(rig, created.id)
+    settled = await rig.until_status(created.id, "idle", "running", "ended")
+
+    assert _decisions_of(rig) == {SUBAGENT.request_id: [by]}
+    assert settled.status != AgentSessionStatus.WAITING_PERMISSION
+
+
+@pytest.mark.parametrize("end", [_answer, _cancel], ids=["answered", "cli-closed"])
+async def test_late_click_never_answers_another_request_when_its_request_closed(
+    make_rig: MakeRig, end: Callable[[Rig, str], Awaitable[None]]
+) -> None:
+    rig = await _open_after_turn_end(make_rig, SPAWN_TWO)
+    session_id = rig.created[0].id
+    await end(rig, session_id)
+    answers_before = dict(rig.driver.answers)
+
+    with pytest.raises(PermissionAnsweredError):
+        await rig.control.answer(
+            session_id, SUBAGENT.request_id, PermissionDecision(decision="allow")
+        )
+    still = await rig.control.snapshot(session_id)
+    await rig.control.answer(session_id, OTHER.request_id, PermissionDecision(decision="deny"))
+
+    assert rig.driver.answers.keys() == answers_before.keys() | {OTHER.request_id}
+    assert all(rig.driver.answers[key] == answer for key, answer in answers_before.items())
+    assert still.open_permission is not None
+    assert still.open_permission.request_id == OTHER.request_id
+    assert _decisions_of(rig)[OTHER.request_id] == ["web"]
+    assert len(_decisions_of(rig)[SUBAGENT.request_id]) == 1
+
+
+@pytest.mark.parametrize(
+    "closed", [PermissionAnsweredError, UnknownPermissionError], ids=["answered", "unknown"]
+)
+async def test_click_succeeds_with_one_decision_when_cli_cancelled_request_just_before(
+    make_rig: MakeRig, monkeypatch: pytest.MonkeyPatch, closed: type[Exception]
+) -> None:
+    rig = await _open_after_turn_end(make_rig)
+    session_id = rig.created[0].id
+
+    async def cancelled_first(handle: object, request_id: str, answer: object) -> None:
+        # The CLI cancelled the request in the driver; its ``PermissionClosed`` is still on
+        # its way to control.
+        raise closed(request_id)
+
+    monkeypatch.setattr(rig.driver, "answer_permission", cancelled_first)
+    answered = await rig.control.answer(
+        session_id, SUBAGENT.request_id, PermissionDecision(decision="allow")
+    )
+    await rig.control.send(session_id, SendMessage(text=CANCEL))
+    await rig.until(lambda: rig.kinds(session_id).count("result") == 2)
+
+    assert answered.open_permission is None
+    assert _decisions_of(rig) == {SUBAGENT.request_id: ["web"]}
+
+
+# The idle clock spares a session waiting for the owner (AC-9, AC-10): it starts from the answer.
+
+
+async def test_waiting_session_never_idles_out_when_subagent_request_open(
+    make_rig: MakeRig,
+) -> None:
+    rig = await _open_after_turn_end(make_rig, limits=SessionLimits(idle_seconds=2))
+    session_id = rig.created[0].id
+
+    await rig.control.sweep(rig.clock.advance(3))
+    waiting = await rig.control.snapshot(session_id)
+    await rig.control.answer(session_id, SUBAGENT.request_id, PermissionDecision(decision="allow"))
+    await rig.control.sweep(rig.clock.advance(1))
+    kept = await rig.control.snapshot(session_id)
+    await rig.control.sweep(rig.clock.advance(1))
+    ended = await rig.until_status(session_id, "ended")
+
+    assert waiting.status == AgentSessionStatus.WAITING_PERMISSION
+    assert waiting.ended_at is None
+    assert kept.status == AgentSessionStatus.IDLE
+    assert kept.ended_at is None
+    assert ended.end_reason == EndReason.IDLE_TIMEOUT
+
+
+async def test_idle_session_still_closes_when_nothing_open(make_rig: MakeRig) -> None:
+    rig = make_rig(replies=REQUEST_REPLIES, limits=SessionLimits(idle_seconds=2))
+    created = await rig.create(OWN_ASK)
+    await rig.until_status(created.id, "waiting_permission")
+    await rig.control.answer(created.id, SUBAGENT.request_id, PermissionDecision(decision="allow"))
+    await rig.until_status(created.id, "idle")
+
+    await rig.control.sweep(rig.clock.advance(1))
+    still = await rig.control.snapshot(created.id)
+    await rig.control.sweep(rig.clock.advance(1))
+    ended = await rig.until_status(created.id, "ended")
+
+    assert still.open_permission is None
+    assert still.ended_at is None
+    assert ended.end_reason == EndReason.IDLE_TIMEOUT
 
 
 async def test_ends_idle_timeout_when_idle_past_limit(make_rig: MakeRig) -> None:

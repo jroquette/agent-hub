@@ -17,6 +17,20 @@ Entries before 0.11.0 were written afterwards from the merged PR titles.
   `hub web` stopped or crashed reopens on its own at the next start, with a message from `hub web` that says what was
   lost; an idle one stays ended, as before. Without `--token-file`, `hub web` now says at start that open tabs need
   the new address.
+- The workflow skills ask the owner's decisions through `AskUserQuestion` (a card in `hub web`, a picker in a
+  terminal) instead of chat text (AGH-908), so a session that waits on the owner shows a card and stays open. A hub
+  gets them when it bumps `platform.version` and runs `hub sync`.
+- When `hub web` is at its session limit and no session can be ended to make room, the refusal lists the open
+  sessions (AGH-906). The new-session dialog says "4 sessions open, all busy or waiting for you" and links each
+  session with its title and status, so you can pick one to close. A session that waits for your answer is never
+  ended to make room, nor closed for being idle. The API's 429 `limit` problem has a new `sessions` member.
+
+### Fixed
+
+- In `hub web`, a permission request from a background agent no longer disappears when the main turn ends
+  (AGH-906). The session keeps waiting for your answer, and the answer reaches the agent. Each request now ends
+  with exactly one outcome: your answer, the deadline, an interrupt (also between turns), the session's end, or
+  Claude Code cancelling it. Its card then shows that outcome, with no active buttons, also after a reload.
 
 ## [0.39.0] - 2026-11-16
 

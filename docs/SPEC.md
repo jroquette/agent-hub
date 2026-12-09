@@ -712,15 +712,17 @@ in [design/agent-sessions.md](design/agent-sessions.md)):
   without it); without it, or without `claude`, the screen says why and every write answers 503.
 - **Control.** Send messages (also while a turn runs), interrupt, answer permission prompts (allow once, deny with a
   message, always allow one suggested rule; `AskUserQuestion` and plan approval too; unanswered in a day is a deny,
-  [ADR 0059](adr/0059-auto-mode-offered-in-every-app.md)), change mode (`default`, `acceptEdits`, `plan`, and `auto`,
+  [ADR 0059](adr/0059-auto-mode-offered-in-every-app.md); a subagent's request stays open after its turn ends, and
+  each request ends with exactly one decision, AGH-906), change mode (`default`, `acceptEdits`, `plan`, and `auto`,
   which every app offers and only the dev app preselects, [ADR 0059](adr/0059-auto-mode-offered-in-every-app.md);
   never `bypassPermissions` or `dontAsk`), model (an alias,
   `default`, `opus`, `fable`, `sonnet` or `haiku`, or a model id), effort (`low` to `max`, or the CLI's own pick) and
   Ultracode, each also chosen at start and kept when the session reopens (AGH-681), close,
   resume or fork a past session of that workdir, delete an ended one. A message to an ended local session (not
   `log_full`) whose Claude conversation is still listed reopens it in place, same id and log (AGH-262). At most 4 live
-  sessions; at the limit a new one ends the one idle the longest (a message reopens it in place), so only busy
-  sessions refuse one (AGH-263); an idle one ends after 30 minutes; every limit is a `hub web` option with an
+  sessions; at the limit a new one ends the one idle the longest (a message reopens it in place), so only sessions
+  busy or waiting for you refuse one, and the refusal lists them (AGH-263, AGH-906); an idle one with nothing open
+  ends after 30 minutes; every limit is a `hub web` option with an
   `AGENT_HUB_*` variable. Each `claude` child ends with `hub web` (within 5 s). When `hub web` starts again, after a
   clean stop or a crash, a local session that was busy or waiting for the owner when it went down reopens in place on
   its own, with a message from `hub web` that says when it went down and what was lost (the running command, or the

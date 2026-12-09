@@ -100,6 +100,19 @@ def test_waits_permission_when_request_open_and_runs_when_answered() -> None:
     assert answered.pending == frozenset()
 
 
+def test_keeps_pending_when_turn_ends_with_request_open() -> None:
+    # A subagent's request can stay open past the turn's result (AC-7).
+    state = _run(start_state(with_prompt=True), a_permission_request(request_id="req-1"), RESULT)
+
+    assert state.status == AgentSessionStatus.WAITING_PERMISSION
+    assert state.pending == frozenset({"req-1"})
+    assert state.turns == 0
+    refuse(state, Answer(request_id="req-1"), agent_session_id=SESSION_ID)
+    answered = apply(state, Answer(request_id="req-1"))
+    assert answered.status == AgentSessionStatus.IDLE
+    assert answered.pending == frozenset()
+
+
 def test_refuses_answer_when_request_not_pending() -> None:
     state = start_state(with_prompt=True)
 

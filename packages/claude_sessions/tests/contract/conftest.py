@@ -12,6 +12,7 @@ from agent_hub.claude_sessions.testing.scenarios import (
     DeltaStep,
     HoldStep,
     ResultStep,
+    ResultWhileParkedStep,
     Scenario,
     Step,
     TextStep,
@@ -26,7 +27,16 @@ from agent_hub.core.agent_sessions.driver import (
     TurnResult,
 )
 from agent_hub.core.testing.session_driver_contract import ContractScenario, contract_scenario
-from agent_hub.core.testing.session_driver_fakes import Hold, ScriptItem, Turn
+from agent_hub.core.testing.session_driver_fakes import BackgroundRequest, Hold, ScriptItem, Turn
+
+
+def _tool(request: PermissionRequest) -> ToolStep:
+    return ToolStep(
+        name=request.tool,
+        input=request.input,
+        tool_use_id=f"toolu_{request.request_id.replace('-', '_')}",
+        suggestions=[dict(s.rule) for s in request.suggestions if isinstance(s.rule, dict)],
+    )
 
 
 def _step(item: ScriptItem) -> Step:
@@ -38,12 +48,10 @@ def _step(item: ScriptItem) -> Step:
         case Hold():
             return HoldStep()
         case PermissionRequest():
-            return ToolStep(
-                name=item.tool,
-                input=item.input,
-                tool_use_id=f"toolu_{item.request_id.replace('-', '_')}",
-                suggestions=[dict(s.rule) for s in item.suggestions if isinstance(s.rule, dict)],
-            )
+            return _tool(item)
+        case BackgroundRequest(request=request):
+            # The stub runs the tool on the answer itself, so ``then`` is not scripted.
+            return ResultWhileParkedStep(tool=_tool(request))
         case TurnResult(cost_usd=cost, usage=usage):
             return ResultStep(
                 cost_usd=0.0 if cost is None else float(cost),

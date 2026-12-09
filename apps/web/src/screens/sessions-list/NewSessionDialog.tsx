@@ -4,6 +4,7 @@ import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "re
 
 import type { components } from "../../api/schema";
 import {
+  AppLink,
   AttachButton,
   AttachmentList,
   Button,
@@ -24,7 +25,9 @@ import { MODES, DEFAULT_MESSAGE_MAX_BYTES } from "../agent-session/Composer";
 import { modeLabel, type PermissionMode } from "../agent-session/model";
 import { rememberEffort, rememberedEffort } from "../agent-session/effort";
 import { ModelMenu } from "../agent-session/ModelMenu";
+import { AGENT_STATUS } from "../agent-session/SessionStatus";
 import { useSlashMenu, type SlashOption } from "../agent-session/SlashMenu";
+import { agentSessionHref } from "./control";
 
 type Schemas = components["schemas"];
 export type Workdir = Schemas["Workdir"];
@@ -642,10 +645,23 @@ export function NewSessionDialog({
           </span>
         )}
         {error && !pending && (
-          <p role="alert" className="as-error ah-small">
+          <div role="alert" className="as-error ah-small">
             {error.title}
             {error.detail ? `: ${error.detail}` : ""}
-          </p>
+            {/* The session limit's refusal names the sessions that hold it (AC-11). */}
+            {error.sessions.length > 0 && (
+              <ul className="as-new-limit" aria-label="Open sessions">
+                {error.sessions.map((session) => (
+                  <li key={session.id}>
+                    <AppLink href={agentSessionHref(session.id)}>
+                      {session.title ?? "Untitled session"}
+                    </AppLink>
+                    {` · ${AGENT_STATUS[session.status].label}`}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         )}
       </form>
     </Dialog>

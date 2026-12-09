@@ -991,7 +991,24 @@ function endTurn(state: TranscriptState): TranscriptState {
 const idle = (state: TranscriptState, status: AgentSessionStatus) =>
   status === "running" || status === "waiting_permission"
     ? state
-    : { ...endTurn(state), turnOpen: false };
+    : closeUnanswered({ ...endTurn(state), turnOpen: false }, status);
+
+/**
+ * An ended session answers nothing more: a request it left with no decision reads as closed by it
+ * (AC-8), live and after a reload. A decision record arriving later still replaces it.
+ */
+function closeUnanswered(state: TranscriptState, status: AgentSessionStatus): TranscriptState {
+  if (status !== "ended" && status !== "failed") return state;
+  const open = Object.values(state.permissions).filter((view) => view.decision === null);
+  if (open.length === 0) return state;
+  const permissions = { ...state.permissions };
+  for (const view of open)
+    permissions[view.requestId] = {
+      ...view,
+      decision: { decision: "deny", by: "closed", message: null, at: state.lastAt ?? view.askedAt },
+    };
+  return { ...state, permissions };
+}
 
 function applySend(state: TranscriptState, item: SendItem): TranscriptState {
   const others = state.sending.filter((send) => send.key !== item.key);

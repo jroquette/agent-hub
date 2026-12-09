@@ -107,6 +107,35 @@ describe("apiGet", () => {
     expect(await named("z")).toMatchObject({ published: false });
   });
 
+  it("keeps the well-formed sessions a limit refusal lists", async () => {
+    stubApi({
+      "/api/v1/sessions/x": aProblem({
+        status: 429,
+        title: "Too many live agent sessions",
+        sessions: [
+          { id: "as-1", title: "Fix the login", status: "waiting_permission" },
+          { id: "as-2", title: null, status: "running" },
+          { id: 3, title: "No id", status: "idle" },
+          { id: "as-4", title: "Odd status", status: "sleeping" },
+        ],
+      }),
+      "/api/v1/sessions/y": aProblem({ status: 429, title: "Too many", sessions: "all" }),
+    });
+
+    const named = (id: string) =>
+      apiGet("/api/v1/sessions/{session_id}", { path: { session_id: id } }).catch(
+        (e: unknown) => e,
+      );
+
+    expect(await named("x")).toMatchObject({
+      sessions: [
+        { id: "as-1", title: "Fix the login", status: "waiting_permission" },
+        { id: "as-2", title: null, status: "running" },
+      ],
+    });
+    expect(await named("y")).toMatchObject({ sessions: [] });
+  });
+
   it("rejects with a status-based problem when the error body is not a problem", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response("oops", { status: 502, statusText: "Bad Gateway" }),

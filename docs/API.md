@@ -784,7 +784,7 @@ text or a value the browser sent):
 | `busy` | 409 | a command while an interrupted turn ends, or deleting a live session |
 | `answered` | 409 | a second answer to a request |
 | `log-full` | 409 | the log reached 50,000 records or 32 MiB; the session ended (`end_reason: log_full`); resume it |
-| `limit` | 429 | a fifth live session (`limit`) |
+| `limit` | 429 | a fifth live session while every live one is busy or waiting for you: detail `<n> sessions open, all busy or waiting for you`, `limit`, `sessions` (the live local sessions: `id`, `title` or `null`, `status`) |
 | `invalid-workdir` · `unknown-resume` · `invalid-decision` | 422 | an id not in `GET /workdirs` or `GET /resumable` (`errors[]`) · an answer that does not fit the request |
 | `message-too-large` | 413 | a prompt or message over the limit (`limit`, `size`) |
 | `screenshot-too-large` | 413 | a screenshot over 3,932,160 bytes decoded (`limit`, `size`) |

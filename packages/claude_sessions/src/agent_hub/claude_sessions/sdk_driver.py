@@ -240,11 +240,11 @@ class ClaudeSdkSessionDriver:
             raise SessionTerminalError(handle, status="ended") from lost
 
     async def interrupt(self, handle: DriverHandle) -> None:
-        """End the running turn (its aborted result follows); nothing between turns."""
+        """End the running turn (its aborted result follows) and deny every parked request,
+        a subagent's left open after its turn included; between turns only the denial."""
         session = self._open(handle)
-        if session.turns == 0:
-            return
-        await session.client.interrupt()
+        if session.turns > 0:
+            await session.client.interrupt()
         session.bridge.deny_all(INTERRUPTED)
 
     async def stop_task(self, handle: DriverHandle, task_id: str) -> None:
