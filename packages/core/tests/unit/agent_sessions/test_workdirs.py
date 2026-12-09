@@ -86,6 +86,12 @@ def test_lists_hub_repo_and_worktree_when_layout_present() -> None:
     assert listing.view().warnings == ()
 
 
+def test_workspace_paths_lists_hub_and_repos_when_listing_built() -> None:
+    listing = _list(FakeTree(_layout()), repos=("agent-hub", "missing"))
+
+    assert listing.workspace_paths() == (HUB, REPO)
+
+
 def test_gives_repo_and_worktree_hub_plugins_when_hub_has_them() -> None:
     plugins = f"{HUB}/plugin"
     tree = FakeTree(
