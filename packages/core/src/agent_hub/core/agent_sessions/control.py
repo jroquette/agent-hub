@@ -176,6 +176,7 @@ from agent_hub.core.agent_sessions.session_state import (
 )
 from agent_hub.core.agent_sessions.store import AgentSessionFields, AgentSessionStore
 from agent_hub.core.agent_sessions.workdirs import ResolvedWorkdir, WorkdirListing
+from agent_hub.core.agent_sessions.workspace import session_add_dirs
 from agent_hub.core.readmodels.read_ports import EntityNotFoundError
 from agent_hub.core.scenarios.credentials import NO_CREDENTIALS, CredentialNames
 from agent_hub.core.scenarios.investigation import ToolPolicy
@@ -423,7 +424,9 @@ class AgentSessionControl:
     ``hidden_environment(project)`` names the credentials the project's hub declares, which no
     session's environment keeps (AM-13; read off the loop, none when not given; its error
     refuses the start); ``restriction_of(session)`` rebuilds the restriction of a session
-    reopened after this server forgot it (E-13; its error refuses the reopen).
+    reopened after this server forgot it (E-13; its error refuses the reopen); ``temp_dir`` is
+    ``hub web``'s own temp folder, one of the workspace folders an unrestricted session with
+    every tool reads (ADR 0070).
     """
 
     def __init__(  # noqa: PLR0913 -- the use case's ports and settings, all injected
@@ -442,6 +445,7 @@ class AgentSessionControl:
         repo_changes: RepoChangesReader | None = None,
         hidden_environment: Callable[[str], CredentialNames] | None = None,
         restriction_of: Callable[[AgentSession], SessionRestriction | None] | None = None,
+        temp_dir: str | None = None,
     ) -> None:
         self._driver = driver
         self._store = store
@@ -456,6 +460,7 @@ class AgentSessionControl:
         self._repo_changes = repo_changes
         self._hidden_environment = hidden_environment
         self._restriction_of = restriction_of
+        self._temp_dir = temp_dir
         # The restriction of each session started with one, kept for its reopening.
         self._restrictions: dict[str, SessionRestriction] = {}
         # Sessions read after a restart: linked to a run but not rebuilt, or known to be free.
@@ -858,7 +863,8 @@ class AgentSessionControl:
         )
         async with self._admission:
             await self._check_can_start()
-            resolved = (await self._listing(request.project)).resolve(request.workdir_id)
+            listing = await self._listing(request.project)
+            resolved = listing.resolve(request.workdir_id)
             past = await self._resumed(request, resolved.path)
             hidden = await self._hidden(request.project)
             minted = (
@@ -904,7 +910,13 @@ class AgentSessionControl:
                 tool_policy=None if restriction is None else restriction.tool_policy,
                 system_prompt=None if restriction is None else restriction.system_prompt,
                 tool_access=tool_access,
-                add_dirs=add_dirs,
+                add_dirs=self._add_dirs(
+                    listing,
+                    resolved.path,
+                    restriction=restriction,
+                    tool_access=tool_access,
+                    given=add_dirs,
+                ),
             )
             live = await self._start(session, spec, state)
             try:
@@ -1275,7 +1287,8 @@ class AgentSessionControl:
             if not ended or stored.kind != "local" or claude_session_id is None:
                 return None
             await self._check_can_start()
-            resolved = (await self._listing(session.project)).resolve(session.workdir_id)
+            listing = await self._listing(session.project)
+            resolved = listing.resolve(session.workdir_id)
             listed = await self._driver.list_resumable(resolved.path)
             if all(past.session_id != claude_session_id for past in listed):
                 return None
@@ -1310,6 +1323,12 @@ class AgentSessionControl:
                 system_prompt=None if kept is None else kept.system_prompt,
                 # A read-only session stays read-only once reopened.
                 tool_access=reopened.tool_access,
+                add_dirs=self._add_dirs(
+                    listing,
+                    resolved.path,
+                    restriction=kept,
+                    tool_access=reopened.tool_access,
+                ),
             )
             state = start_state(with_prompt=False)
             live = await self._start(reopened, spec, state)
@@ -1321,6 +1340,22 @@ class AgentSessionControl:
                 await self._fail_start(live)
                 raise
             return live
+
+    def _add_dirs(
+        self,
+        listing: WorkdirListing,
+        cwd: str,
+        *,
+        restriction: SessionRestriction | None,
+        tool_access: ToolAccess,
+        given: tuple[str, ...] = (),
+    ) -> tuple[str, ...]:
+        """The folders a session reads besides its cwd (ADR 0070, Q2): ``given`` and the
+        workspace folders for one with no restriction and every tool; ``given`` alone for an
+        investigation or a read-only discovery."""
+        if restriction is not None or tool_access != "all":
+            return given
+        return session_add_dirs(listing, cwd, temp_dir=self._temp_dir, given=given)
 
     def _log_of(self, agent_session_id: str) -> tuple[LogBudget, SessionDigest]:
         """The log budget of a session that already holds records (it goes on, not anew), and

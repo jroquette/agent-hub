@@ -110,12 +110,14 @@ def build_rig(
     repo_changes: RepoChangesReader | None = None,
     hidden_environment: Callable[[str], CredentialNames] | None = None,
     restriction_of: Callable[[AgentSession], SessionRestriction | None] | None = None,
+    temp_dir: str | None = None,
 ) -> Rig:
     """A rig; ``replies`` script the fake driver per user message; ``observed_sessions`` says
     which Claude sessions have an observed twin; ``session_title`` the title Claude Code gave
     a session; ``workdirs`` lists the projects' folders (the demo hub by default);
     ``repo_changes`` reads their repositories; ``hidden_environment`` names each project's
-    declared credentials; ``restriction_of`` rebuilds a reopened session's restriction."""
+    declared credentials; ``restriction_of`` rebuilds a reopened session's restriction;
+    ``temp_dir`` is ``hub web``'s temp folder."""
     fake = driver or InMemorySessionDriver(replies=replies, past_sessions=past_sessions)
     store = store or InMemoryAgentSessionStore()
     clock = Clock()
@@ -131,5 +133,6 @@ def build_rig(
         repo_changes=repo_changes,
         hidden_environment=hidden_environment,
         restriction_of=restriction_of,
+        temp_dir=temp_dir,
     )
     return Rig(control=control, driver=fake, store=store, clock=clock)
