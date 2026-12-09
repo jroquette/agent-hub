@@ -36,6 +36,7 @@ import hashlib
 import ipaddress
 import os
 import shutil
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -640,6 +641,7 @@ def wire_agent_sessions(  # noqa: PLR0913 -- the use cases' ports, all injected
         repo_changes=repo_changes,
         hidden_environment=None if credentials is None else credentials.names,
         restriction_of=None if restrictions is None else restrictions.restriction_of,
+        temp_dir=os.path.realpath(tempfile.gettempdir()),
     )
     cloud = CloudSessions(
         launcher=launcher,
