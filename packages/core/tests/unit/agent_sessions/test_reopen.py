@@ -676,6 +676,33 @@ async def test_reopen_after_crash_again_when_work_went_on_after_reopen(
 
 
 @pytest.mark.anyio
+async def test_reopen_after_crash_sends_message_once_when_crashed_right_after_reopen(
+    make_rig: MakeRig,
+) -> None:
+    # A first restart wrote the crash's ``close`` and its ``user.message`` (the reopen marker),
+    # then hub web crashed again before anything else: the row is still ``running``.
+    store = InMemoryAgentSessionStore()
+    _stored(
+        store,
+        "s-run",
+        RUNNING,
+        _message("web"),
+        _task("running"),
+        _close("busy"),
+        _message("server"),
+    )
+    rig = make_rig(store=store, past_sessions=(CONVERSATION,))
+
+    candidates = await rig.control.reopen_candidates()
+    rig.store.end_unfinished(rig.clock(), EndReason.SERVER_STOPPED)
+    reopened = await rig.control.reopen_after_restart(candidates)
+
+    assert (candidates, reopened) == ((), ())
+    assert len(_server_messages(rig, "s-run")) == 1
+    assert [c for c in rig.driver.calls if c.method == "send"] == []
+
+
+@pytest.mark.anyio
 async def test_reopen_returns_live_session_when_message_reopened_it_first(
     make_rig: MakeRig,
 ) -> None:
