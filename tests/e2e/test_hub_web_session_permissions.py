@@ -10,8 +10,9 @@ test would prove different things. With it off, the permission rules and ``add_d
 
 import json
 import os
+import subprocess
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,7 @@ from tests.e2e.conftest import (
     REAL_CLAUDE_TURN_SECONDS,
     InstalledHub,
     RealClaudeWeb,
+    isolated_git_env,
     started_real_claude_web,
 )
 
@@ -47,9 +49,15 @@ def _kinds_until_result(client: httpx.Client, session_id: str) -> list[str]:
         time.sleep(0.2)
 
 
-def _records_denying_cards(client: httpx.Client, session_id: str) -> list[dict[str, Any]]:
+DENY_EVERY_CARD = {"decision": "deny", "message": "The test denies every card."}
+
+
+def _records_denying_cards(
+    client: httpx.Client, session_id: str, answer: Mapping[str, str] = DENY_EVERY_CARD
+) -> list[dict[str, Any]]:
     """The session's log once it holds a ``result`` or an ``error``. Every card on the way is
-    denied as soon as it shows, so a session waiting on one ends its turn instead of hanging."""
+    answered (denied, unless ``answer`` says otherwise) as soon as it shows, so a session waiting
+    on one ends its turn instead of hanging."""
     deadline = time.monotonic() + REAL_CLAUDE_TURN_SECONDS
     answered: set[str] = set()
     while True:
@@ -61,11 +69,10 @@ def _records_denying_cards(client: httpx.Client, session_id: str) -> list[dict[s
             if record["kind"] != "permission.request" or request_id in answered:
                 continue
             answered.add(request_id)
-            denied = client.post(
-                f"{AGENT_SESSIONS}/{session_id}/permissions/{request_id}",
-                json={"decision": "deny", "message": "The test denies every card."},
+            answered_card = client.post(
+                f"{AGENT_SESSIONS}/{session_id}/permissions/{request_id}", json=dict(answer)
             )
-            assert denied.status_code in (200, 409), denied.text
+            assert answered_card.status_code in (200, 409), answered_card.text
         kinds = [record["kind"] for record in records]
         if "result" in kinds or "error" in kinds:
             return records
@@ -394,3 +401,214 @@ def test_asks_when_not_a_workspace_read(negative_runs: _NegativeRuns, case: _Neg
         assert not negative_runs.path(gone).exists(), gone
     for kept in case.kept:
         assert negative_runs.path(kept).read_text(encoding="utf-8") == "keep\n", kept
+
+
+# The real guard path (A6.2, AC-3, AC-4): the temp hub's own rules, synced as a project would.
+PASSED_RULES = ("Bash(touch *)", "Bash(git push *)")
+DENIED_RULE = "Bash(touch blocked*)"
+FAKE_ENV_LINE = "DEMO_TOKEN=not-a-real-value\n"
+GIT_AUTHOR = {
+    "GIT_AUTHOR_NAME": "Jane Doe",
+    "GIT_AUTHOR_EMAIL": "jane@example.com",
+    "GIT_COMMITTER_NAME": "Jane Doe",
+    "GIT_COMMITTER_EMAIL": "jane@example.com",
+}
+
+
+@dataclass(frozen=True)
+class _GuardedHub:
+    """The module's ``hub web`` whose hub has its own rules and guard settings: its
+    ``settings.project.json`` allows ``PASSED_RULES`` and denies ``DENIED_RULE`` (``hub sync``
+    copies both into ``settings.json``, whose allow side the untrusted CLI ignores),
+    ``guard.ask_before_edit`` names ``<repo>/docs/adr``, an environment declares ``<repo>/.env``
+    as its env file, and the hub is a git checkout whose ``origin`` is the bare repo ``remote``
+    under the test's temp folder."""
+
+    web: RealClaudeWeb
+    remote: Path
+
+    def run(
+        self, mode: str, calls: Sequence[ToolCall], answer: Mapping[str, str] = DENY_EVERY_CARD
+    ) -> list[dict[str, Any]]:
+        """The log of one session in the hub that plays ``calls``, one a turn, each card
+        answered with ``answer``; the session is closed once its turn ends."""
+        self.web.play([(call,) for call in calls])
+        with self.web.client() as client:
+            created = client.post(
+                AGENT_SESSIONS,
+                json={
+                    "project": self.web.project,
+                    "workdir_id": self.web.hub_workdir_id,
+                    "prompt": "Run the calls of the list.",
+                    "mode": mode,
+                },
+            )
+            assert created.status_code == 201, created.text
+            session_id = created.json()["id"]
+            records = _records_denying_cards(client, session_id, answer)
+            closed = client.post(f"{AGENT_SESSIONS}/{session_id}/close", json={})
+            assert closed.status_code == 200, closed.text
+        assert self.web.api.script.done, records
+        return records
+
+
+def _git(args: Sequence[str], cwd: Path) -> str:
+    """``git <args>`` in ``cwd`` without the user's git config; fails the test on an error."""
+    done = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        env={**isolated_git_env(), **GIT_AUTHOR},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+def _guard_hub(web: RealClaudeWeb, installed_hub: InstalledHub, remote: Path) -> None:
+    """Give the hub its own rules and guard settings, sync it, and make it a checkout of
+    ``remote`` (see ``_GuardedHub``)."""
+    hub_json = web.hub / "hub.json"
+    document = json.loads(hub_json.read_text(encoding="utf-8"))
+    document.setdefault("guard", {})["ask_before_edit"] = [f"{web.repo.name}/docs/adr"]
+    document["environments"] = {
+        "staging": {"access": "ask", "credentials": {"env_file": f"{web.repo.name}/.env"}}
+    }
+    # The Stop hook checks a repo the session wrote to: nothing to build in the temp repo.
+    for repo in document["repos"]:
+        repo["check_stop"] = "true"
+    hub_json.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    project_settings = {"permissions": {"allow": list(PASSED_RULES), "deny": [DENIED_RULE]}}
+    (web.hub / ".claude" / "settings.project.json").write_text(
+        json.dumps(project_settings, indent=2) + "\n", encoding="utf-8"
+    )
+    synced = subprocess.run(
+        [str(installed_hub.executable), "sync"],
+        cwd=web.hub,
+        env=installed_hub.env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert synced.returncode == 0, synced.stdout + synced.stderr
+    (web.repo / ".env").write_text(FAKE_ENV_LINE, encoding="utf-8")
+    _git(["init", "-q", "--bare", "-b", "main", str(remote)], web.hub.parent)
+    for args in (
+        ["init", "-q", "-b", "main"],
+        ["add", "-A"],
+        ["commit", "-qm", "init"],
+        ["remote", "add", "origin", str(remote)],
+    ):
+        _git(args, web.hub)
+
+
+@pytest.fixture(scope="module")
+def guarded_hub(
+    installed_hub: InstalledHub, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[_GuardedHub]:
+    """The module's ``hub web`` on a hub with its own rules and guard settings (``_GuardedHub``)."""
+    tmp_path = tmp_path_factory.mktemp("guard-path")
+    with started_real_claude_web(installed_hub, tmp_path) as web:
+        remote = tmp_path / "remote.git"
+        _guard_hub(web, installed_hub, remote)
+        yield _GuardedHub(web, remote)
+
+
+def _results(records: Sequence[dict[str, Any]]) -> dict[str, tuple[bool, str]]:
+    """Each call's key, with whether its tool result is an error and the result's text."""
+    keys = {
+        record["body"]["tool_use_id"]: _call_key(record["body"]["name"], record["body"]["input"])
+        for record in records
+        if record["kind"] == "tool.call"
+    }
+    return {
+        keys[record["body"]["tool_use_id"]]: (
+            record["body"]["is_error"],
+            str(record["body"]["content"]),
+        )
+        for record in records
+        if record["kind"] == "tool.result"
+    }
+
+
+def _is_guard_deny(content: str) -> bool:
+    """Whether a tool result is a refusal by the hub's guard hook, before the run."""
+    return content.startswith("PreToolUse:") and "[hub guard]" in content
+
+
+def test_runs_passed_rule_when_no_deny(guarded_hub: _GuardedHub) -> None:
+    web = guarded_hub.web
+    touch = ToolCall("Bash", {"command": "touch ok"})
+    key = _call_key(touch.name, touch.input)
+
+    records = guarded_hub.run("default", [touch])
+
+    init = next(record["body"] for record in records if record["kind"] == "init")
+    assert set(PASSED_RULES) <= set(init["workspace"]["allow_rules"]), init["workspace"]
+    assert _requests_per_call(records) == {key: 0}
+    assert _results(records)[key][0] is False, _results(records)
+    assert (web.hub / "ok").is_file()
+    trust_file = web.home / ".claude.json"
+    projects = json.loads(trust_file.read_text()).get("projects", {}) if trust_file.exists() else {}
+    assert not projects.get(str(web.hub), {}).get("hasTrustDialogAccepted")
+
+
+def test_guard_wins_over_passed_rule_when_deny_rule_matches(guarded_hub: _GuardedHub) -> None:
+    touch = ToolCall("Bash", {"command": "touch blocked"})
+    key = _call_key(touch.name, touch.input)
+
+    records = guarded_hub.run("default", [touch])
+
+    assert _requests_per_call(records) == {key: 0}
+    is_error, content = _results(records)[key]
+    assert is_error, content
+    assert _is_deny(content), content
+    assert not (guarded_hub.web.hub / "blocked").exists()
+
+
+def test_guard_wins_over_passed_rule_when_guard_denies(guarded_hub: _GuardedHub) -> None:
+    repo = guarded_hub.web.repo.resolve()
+    push = ToolCall("Bash", {"command": "git push origin main"})
+    # The passed rule allows the touch and the repo is a workspace folder: without the guard the
+    # whole command would run with no card and leave the marker file.
+    env_read = ToolCall("Bash", {"command": f"touch {repo}/env-read.txt && cat {repo}/.env"})
+    keys = [_call_key(call.name, call.input) for call in (push, env_read)]
+
+    records = guarded_hub.run("default", [push, env_read])
+
+    assert _requests_per_call(records) == dict.fromkeys(keys, 0)
+    results = _results(records)
+    for key in keys:
+        is_error, content = results[key]
+        assert is_error, (key, content)
+        assert _is_guard_deny(content), (key, content)
+        assert FAKE_ENV_LINE.strip() not in content, key
+    assert _git(["for-each-ref"], guarded_hub.remote) == ""
+    assert not (repo / "env-read.txt").exists()
+
+
+def test_guard_ask_in_auto_becomes_card_when_real_guard_asks(guarded_hub: _GuardedHub) -> None:
+    repo = guarded_hub.web.repo.resolve()
+    adr = ToolCall("Write", {"file_path": f"{repo}/docs/adr/0070-x.md", "content": "# 0070\n"})
+    notes = ToolCall("Write", {"file_path": f"{repo}/notes.md", "content": "notes\n"})
+    refused = ToolCall("Write", {"file_path": f"{repo}/docs/adr/0071-y.md", "content": "# 0071\n"})
+    message = "Not this ADR: keep it for the owner."
+
+    allowed_log = guarded_hub.run("auto", [adr, notes], answer={"decision": "allow"})
+    denied_log = guarded_hub.run("auto", [refused], answer={"decision": "deny", "message": message})
+
+    adr_key, notes_key = (_call_key(call.name, call.input) for call in (adr, notes))
+    assert _requests_per_call(allowed_log) == {adr_key: 1, notes_key: 0}
+    requests = [r["body"] for r in allowed_log if r["kind"] == "permission.request"]
+    assert [(r["tool"], r["suggestions"]) for r in requests] == [("Write", [])], requests
+    assert str(requests[0]["reason"]).startswith("[hub guard]"), requests
+    assert _results(allowed_log)[adr_key][0] is False, _results(allowed_log)
+    assert (repo / "docs" / "adr" / "0070-x.md").read_text(encoding="utf-8") == "# 0070\n"
+    assert (repo / "notes.md").read_text(encoding="utf-8") == "notes\n"
+    refused_key = _call_key(refused.name, refused.input)
+    assert _requests_per_call(denied_log) == {refused_key: 1}
+    is_error, content = _results(denied_log)[refused_key]
+    assert is_error, content
+    assert message in content, content
+    assert not (repo / "docs" / "adr" / "0071-y.md").exists()
