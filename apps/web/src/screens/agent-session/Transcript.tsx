@@ -14,7 +14,7 @@ import {
   type ReactNode,
 } from "react";
 
-import { Icon, Markdown, ScreenshotThumb, type IconName } from "../../components";
+import { Icon, Markdown, PathText, ScreenshotThumb, type IconName } from "../../components";
 import { cx } from "../../lib/cx";
 import { fileSize } from "../../lib/messageFile";
 import { JumpToLatest } from "./JumpToLatest";
@@ -33,6 +33,7 @@ import {
   type ChangedFile,
   type NoticeTone,
   type PermissionView,
+  type StartWorkspaceView,
   type TranscriptEntry,
   type TranscriptState,
 } from "./model";
@@ -144,6 +145,46 @@ const NOTICE_ICON: Record<NoticeTone, IconName> = {
   warning: "triangle-alert",
   error: "circle-alert",
 };
+
+const counted = (count: number, one: string, many: string) =>
+  `${String(count)} ${count === 1 ? one : many}`;
+
+/** Under "Session started": what `hub web` passed to Claude, counted and closed, and each hub
+ * settings file that passed no rule, in the open (ADR 0070, A6.3). */
+function StartWorkspace({ workspace }: { workspace: StartWorkspaceView }) {
+  const { folders, rules, problems } = workspace;
+  const passed = [
+    folders.length > 0 ? counted(folders.length, "folder", "folders") : null,
+    rules.length > 0 ? counted(rules.length, "allow rule", "allow rules") : null,
+  ].filter((part) => part !== null);
+  return (
+    <>
+      {passed.length > 0 && (
+        <details className="as-start-passed">
+          <summary>{`Passed to Claude: ${passed.join(", ")}`}</summary>
+          <ul>
+            {folders.map((folder, i) => (
+              <li key={`f-${String(i)}`}>
+                <PathText path={folder} />
+              </li>
+            ))}
+            {rules.map((rule, i) => (
+              <li key={`r-${String(i)}`}>
+                <code>{rule}</code>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {problems.map((problem, i) => (
+        <p key={`p-${String(i)}`} className="as-notice as-notice-warning">
+          <Icon name={NOTICE_ICON.warning} size="sm" />
+          {`Hub allow rules not passed: ${problem}`}
+        </p>
+      ))}
+    </>
+  );
+}
 
 type AssistantEntry = Extract<TranscriptEntry, { kind: "assistant" }>;
 
@@ -276,10 +317,13 @@ function EntryBody({ entry, request, onAnswerPermission, screenshotUrls }: Entry
       ) : null;
     case "notice":
       return (
-        <p className={cx("as-notice", `as-notice-${entry.tone}`)}>
-          <Icon name={NOTICE_ICON[entry.tone]} size="sm" />
-          {entry.text}
-        </p>
+        <>
+          <p className={cx("as-notice", `as-notice-${entry.tone}`)}>
+            <Icon name={NOTICE_ICON[entry.tone]} size="sm" />
+            {entry.text}
+          </p>
+          {entry.workspace && <StartWorkspace workspace={entry.workspace} />}
+        </>
       );
   }
 }

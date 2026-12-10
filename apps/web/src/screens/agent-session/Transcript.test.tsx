@@ -356,6 +356,51 @@ describe("Transcript (transcript)", () => {
     expect(await seriousViolations(container)).toEqual([]);
   });
 
+  describe("session started shows passed rules (ADR 0070, A6.3)", () => {
+    const started = (workspace?: unknown): StreamItem => ({
+      type: "record",
+      record: aLogRecord("init", {
+        seq: 1,
+        body: { model: "sonnet", ...(workspace === undefined ? {} : { workspace }) },
+      }),
+    });
+
+    it("counts the folders and rules in a closed disclosure and shows each problem (a11y)", async () => {
+      const { container } = show([
+        started({
+          add_dirs: ["/tmp/hub-web-x"],
+          allow_rules: ["Bash(git status)", "Read(*)"],
+          problems: ["/hub/.claude/settings.project.json: Not a regular file"],
+        }),
+      ]);
+
+      expect(screen.getByText("Session started (model sonnet)")).toBeInTheDocument();
+      const summary = screen.getByText("Passed to Claude: 1 folder, 2 allow rules");
+      const details = summary.closest("details");
+      expect(details).not.toHaveAttribute("open");
+      if (!details) throw new Error("no disclosure");
+      expect(within(details).getByText("/tmp/hub-web-x")).toBeInTheDocument();
+      expect(within(details).getByText("Bash(git status)")).toBeInTheDocument();
+      expect(within(details).getByText("Read(*)")).toBeInTheDocument();
+      expect(
+        screen.getByText(
+          "Hub allow rules not passed: /hub/.claude/settings.project.json: Not a regular file",
+        ),
+      ).toHaveClass("as-notice-warning");
+      expect(await seriousViolations(container)).toEqual([]);
+    });
+
+    it("renders the plain line when the record has no workspace or an empty one", () => {
+      for (const workspace of [undefined, { add_dirs: [], allow_rules: [], problems: [] }]) {
+        const { container, unmount } = show([started(workspace)]);
+        expect(screen.getByText("Session started (model sonnet)")).toBeInTheDocument();
+        expect(container.querySelector("details")).toBeNull();
+        expect(screen.queryByText(/Passed to Claude|not passed/)).toBeNull();
+        unmount();
+      }
+    });
+  });
+
   it("invites the first message when the transcript is empty", () => {
     render(<Transcript state={initialTranscript()} />);
 
