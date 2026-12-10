@@ -612,3 +612,20 @@ def test_guard_ask_in_auto_becomes_card_when_real_guard_asks(guarded_hub: _Guard
     assert is_error, content
     assert message in content, content
     assert not (repo / "docs" / "adr" / "0071-y.md").exists()
+
+
+def test_never_writes_trust_when_session_starts(guarded_hub: _GuardedHub) -> None:
+    """ADR 0070, "No trust write": a session leaves no trust entry for the hub in
+    ``HOME/.claude.json``; what the CLI itself writes there (its own state) is allowed."""
+    web = guarded_hub.web
+    touch = ToolCall("Bash", {"command": "touch trust-check"})
+
+    records = guarded_hub.run("default", [touch])
+
+    assert [record["kind"] for record in records if record["kind"] == "init"] == ["init"]
+    assert (web.hub / "trust-check").is_file()
+    trust_file = web.home / ".claude.json"
+    projects = json.loads(trust_file.read_text()).get("projects", {}) if trust_file.exists() else {}
+    trusted = [key for key, entry in projects.items() if entry.get("hasTrustDialogAccepted")]
+    hub_keys = {str(web.hub), str(web.hub.resolve())}
+    assert not hub_keys & set(trusted), trusted
