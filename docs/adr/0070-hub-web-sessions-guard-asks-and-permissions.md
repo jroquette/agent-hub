@@ -57,7 +57,9 @@ maintain, and writes nothing outside `hub web`'s database.
   `hub.json` → `repos` that the workdir listing keeps (its worktrees are inside it), and `hub web`'s `$TMPDIR` (or
   `/tmp` when it is unset). A folder that is or holds the session's own cwd is left out. Paths are real paths, in
   order, with no duplicates. `git fetch`, a redirect to a file, `$(…)` and anything outside these folders ask, as
-  Claude Code decides.
+  Claude Code decides. In `acceptEdits` these folders also take edits with no card, as the session's own folder does;
+  the guard's paths (`guard.ask_before_edit`, a test's assertions) still ask. Restricting writes in the main checkout
+  is AGH-909.
 - **The hub's allow rules.** `hub web` reads `permissions.allow` from exactly two files of the hub it serves,
   `.claude/settings.json` and `.claude/settings.project.json`, and passes the rules to the same sessions as allowed
   tools (`ClaudeAgentOptions.allowed_tools`, the CLI's `--allowedTools`). Never from a repo, a worktree or
@@ -89,6 +91,8 @@ maintain, and writes nothing outside `hub web`'s database.
 - Bad: what reads run without a card now follows Claude Code's rules, which can change with a CLI update. The
   end-to-end tests run the CLI bundled with the pinned SDK, not the owner's newer one on `PATH`.
 - Bad: an `auto` session can now wait for the owner on a guard card, up to `--permission-timeout-seconds` (one day).
+- Bad: in `acceptEdits`, a session can edit the hub, each repo's main checkout and the temp folder with no card; only
+  the guard's paths ask. AGH-909 restricts writes in the main checkout.
 - Bad: a variable in the environment decides between ask and deny. Anyone who sets it in a terminal gets asks instead
   of denies there: never an allow.
 - Bad: a rule of the project file anchored with a leading `/` (relative to the settings folder) may resolve against
