@@ -15,6 +15,7 @@ from agent_hub.core.agent_sessions.errors import InvalidDecisionError
 from agent_hub.core.agent_sessions.permission_input import (
     CARD_INPUT_BYTES,
     GUARD_PREFIX,
+    MAX_CARD_DEPTH,
     MAX_CARD_VALUES,
     card_input,
     clip_reason,
@@ -307,3 +308,56 @@ async def test_stores_no_part_of_secret_when_clip_falls_inside_it(make_rig: Make
     assert stored_input["truncated"] is True
     assert "ghp_" not in str(stored_input)
     assert text_bytes(stored_input) <= CARD_INPUT_BYTES
+
+
+@pytest.mark.anyio
+async def test_stores_no_part_of_secret_when_reason_clip_falls_inside_it(
+    make_rig: MakeRig,
+) -> None:
+    limit = 4 * 1024
+    start = limit - 3 - 6  # the clip keeps "ghp_Ab" before its 3-byte "…"
+    filler = "x" * (start - len(GUARD_PREFIX) - 2)
+    reason = f"{GUARD_PREFIX} {filler} {GITHUB_TOKEN} tail"
+    assert reason.index(GITHUB_TOKEN) == start
+    request = GUARD_ASK.model_copy(update={"reason": reason})
+    rig = await _waiting(make_rig, request)
+
+    snapshot = await rig.control.snapshot(rig.created[0].id)
+    stored = _stored_request(rig)
+
+    view = snapshot.open_permission
+    assert view is not None
+    assert view.reason == clip_reason(reason, limit)
+    assert str(view.reason).endswith(" " + GITHUB_TOKEN[:6] + "…")
+    stored_reason = stored["reason"]
+    assert isinstance(stored_reason, str)
+    assert stored_reason.startswith(GUARD_PREFIX)
+    assert "ghp_" not in stored_reason
+    assert len(stored_reason.encode()) <= limit
+
+
+def _depth(value: JsonValue) -> int:
+    if isinstance(value, list):
+        return 1 + max(map(_depth, value), default=0)
+    if isinstance(value, dict):
+        return 1 + max(map(_depth, value.values()), default=0)
+    return 0
+
+
+def test_drops_deep_values_when_input_nested_deeper_than_max_card_depth() -> None:
+    nested: JsonValue = "x"
+    for _ in range(496):  # the smallest depth that raised RecursionError before the limit
+        nested = [nested]
+    tool_input: dict[str, JsonValue] = {"file_path": "/w/a.py", "content": BIG, "z": nested}
+
+    card = card_input("Write", tool_input, CARD_INPUT_BYTES)
+
+    assert card is not None
+    assert text_bytes(card) <= CARD_INPUT_BYTES
+    assert card["truncated"] is True
+    assert card["file_path"] == "/w/a.py"
+    assert 0 < _depth(card["z"]) <= MAX_CARD_DEPTH
+
+
+def test_pins_card_limits_when_adr_0070_states_them() -> None:
+    assert (CARD_INPUT_BYTES, MAX_CARD_VALUES, MAX_CARD_DEPTH) == (65536, 4096, 64)

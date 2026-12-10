@@ -22,13 +22,15 @@ from pydantic import JsonValue
 
 from agent_hub.core.agent_sessions.limits import KIB
 from agent_hub.core.agent_sessions.record_text import clip_bytes, compact_json, text_bytes
-from agent_hub.core.redaction.redact import redact_value
+from agent_hub.core.redaction.redact import redact_text, redact_value
 
 GUARD_PREFIX: Final = "[hub guard]"
 CARD_INPUT_BYTES: Final = 64 * KIB
 TRUNCATED: Final = "truncated"
 # The most values (strings, other scalars, lists and objects) a cut card reads from the input.
 MAX_CARD_VALUES: Final = 4096
+# The deepest a cut card reads into the input: a value nested deeper is dropped.
+MAX_CARD_DEPTH: Final = 64
 # The input fields a guard card is about, per tool, in the order they are kept; other fields
 # share an eighth of the room.
 _CARD_FIELDS: Final[Mapping[str, tuple[str, ...]]] = {
@@ -61,8 +63,9 @@ class _Shape:
     strings: list[tuple[_Path, str, int]] = field(default_factory=list)
 
     def take(self, value: JsonValue, path: _Path) -> JsonValue | _Dropped:
-        """``value`` as far as it fits, or ``_DROPPED`` (nothing charged) when nothing does."""
-        if self.read >= MAX_CARD_VALUES:
+        """``value`` as far as it fits, or ``_DROPPED`` (nothing charged) when nothing does or
+        it lies deeper than ``MAX_CARD_DEPTH``."""
+        if self.read >= MAX_CARD_VALUES or len(path) > MAX_CARD_DEPTH:
             return _DROPPED
         self.read += 1
         if isinstance(value, str):
@@ -141,6 +144,12 @@ def is_guard_ask(reason: str | None) -> bool:
 def clip_reason(reason: str | None, limit: int) -> str | None:
     """``reason`` cut to at most ``limit`` UTF-8 bytes; None stays None."""
     return None if reason is None else clip_bytes(reason, limit)
+
+
+def stored_reason(reason: str | None, limit: int) -> str | None:
+    """The reason the stored copy of a request holds: ``reason`` redacted (ADR 0019), then
+    clipped as ``clip_reason`` clips, so a cut never leaves part of a secret no rule knows."""
+    return None if reason is None else clip_bytes(redact_text(reason), limit)
 
 
 def card_input(

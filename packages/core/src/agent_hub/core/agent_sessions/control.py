@@ -130,6 +130,7 @@ from agent_hub.core.agent_sessions.permission_input import (
     clip_reason,
     is_guard_ask,
     stored_card_input,
+    stored_reason,
 )
 from agent_hub.core.agent_sessions.permission_policy import (
     closed_answer,
@@ -1724,9 +1725,11 @@ class AgentSessionControl:
             suggestions=view.suggestions,
             reason=view.reason,
         ).as_body()
-        # The stored card is cut from the redacted input, never redacted after the cut: a cut
-        # inside a secret would leave a part of it no rule recognises (record_text).
-        stored = body | {"input": stored_card_input(request.tool, request.input)} if guard else None
+        # The stored copy's reason and card are cut from the redacted text, never redacted after
+        # the cut: a cut inside a secret would leave a part of it no rule recognises (record_text).
+        stored = body | {"reason": stored_reason(request.reason, limit)}
+        if guard:
+            stored |= {"input": stored_card_input(request.tool, request.input)}
         await self._emit(live, "permission.request", body, by="driver", stored=stored)
         await self._sync(live)
 
