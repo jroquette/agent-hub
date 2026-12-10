@@ -360,7 +360,10 @@ class RealClaudeWeb:
 
     ``hub`` is made by ``hub init`` and registered (``hub_id``; ``hub_workdir_id`` starts a
     session in it), ``repo`` is its sibling repo, ``temp_dir`` is the server's ``$TMPDIR`` and
-    ``home`` its ``HOME``, with no ``.claude.json``. ``play`` sets the fake model's next turns.
+    ``home`` its ``HOME``, with no ``.claude.json``. ``cli_env`` is what the fixture adds to
+    ``hub web``'s environment (the fake API, ``HOME``, the linked ``claude`` on ``PATH``,
+    ``TMPDIR``), so a test can run the same CLI outside ``hub web``. ``play`` sets the fake
+    model's next turns.
     """
 
     web: RunningWeb
@@ -369,6 +372,7 @@ class RealClaudeWeb:
     repo: Path
     temp_dir: Path
     home: Path
+    cli_env: Mapping[str, str]
     hub_id: str
     hub_workdir_id: str
     project: str = REAL_CLAUDE_PROJECT
@@ -390,12 +394,21 @@ class RealClaudeWeb:
 
 @pytest.fixture
 def real_claude_web(installed_hub: InstalledHub, tmp_path: Path) -> Iterator[RealClaudeWeb]:
-    """``hub web`` running the real ``claude`` against the fake API, on a temp hub and repo."""
+    """``hub web`` running the real ``claude`` against the fake API, on a temp hub and repo.
+
+    The hub's ``settings.local.json`` turns Claude Code's sandbox off (A3), so its permission
+    rules and ``add_dirs`` decide alike on a machine with ``bwrap`` (CI), where the sandbox
+    would approve Bash reads before ``add_dirs`` counts, and without it, where the sandbox
+    fails to start. Task 3's ``test_runs_bash_when_hub_settings_enable_sandbox`` covers it.
+    """
     root = tmp_path / "work"
     root.mkdir()
     hub = root / "demo-hub"
     init = [str(installed_hub.executable), "init", REAL_CLAUDE_PROJECT, *REAL_CLAUDE_HUB_FLAGS]
     _run_or_fail([*init, "--dir", str(hub)], env=installed_hub.env)
+    (hub / ".claude" / "settings.local.json").write_text(
+        json.dumps({"sandbox": {"enabled": False}}), encoding="utf-8"
+    )
     repo_dir = json.loads((hub / "hub.json").read_text(encoding="utf-8"))["repos"][0]["dir"]
     repo = root / repo_dir
     _git_repo_with_readme(repo)
@@ -431,6 +444,7 @@ def real_claude_web(installed_hub: InstalledHub, tmp_path: Path) -> Iterator[Rea
                 repo=repo,
                 temp_dir=temp_dir,
                 home=home,
+                cli_env=extra,
                 hub_id=registered.json()["id"],
                 hub_workdir_id=hub_workdir["workdir_id"],
             )
