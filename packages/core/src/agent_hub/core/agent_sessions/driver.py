@@ -92,8 +92,9 @@ class StartSpec(DriverModel):
     optional session id to give the new session (P13), variables added to the child's
     environment (``AGENT_HUB_WEB_URL``; never the access token, L5), the hub's plugin
     folders a session outside the hub loads (resolved by the workdir listing), the tools it may
-    use (``tool_access``) and the folders it may read besides its own (``add_dirs``, absolute
-    paths the server resolved).
+    use (``tool_access``), the folders it may read besides its own (``add_dirs``, absolute
+    paths the server resolved) and the hub's own ``permissions.allow`` rules it gets
+    (``allowed_rules``, ADR 0070).
 
     ``hidden_environment`` names the hub's declared credentials, which the child's environment
     loses (every session, AM-13): the names only, never a value. An investigation session also
@@ -115,6 +116,7 @@ class StartSpec(DriverModel):
     system_prompt: str | None = None
     tool_access: ToolAccess = "all"
     add_dirs: tuple[str, ...] = ()
+    allowed_rules: tuple[str, ...] = ()
 
     @model_validator(mode="after")
     def _fork_needs_resume(self) -> StartSpec:

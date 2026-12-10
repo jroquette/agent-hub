@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Final
 
+from pydantic import JsonValue
+
 from agent_hub.core.agent_sessions.agent_session import AgentSession, OpenPermission
 from agent_hub.core.agent_sessions.delta_ring import DeltaRing
 from agent_hub.core.agent_sessions.digest import SessionDigest
@@ -60,6 +62,9 @@ class LiveSession:
     limits: SessionLimits
     # The folder the session runs in: where Claude Code keeps the title it gives the session.
     cwd: str | None = None
+    # The folders and the hub's allow rules the session started with, and the hub settings
+    # files that passed none (ADR 0070, P10): its ``init`` record shows them.
+    workspace: dict[str, JsonValue] = field(default_factory=dict)
     ring: DeltaRing = field(init=False)
     budget: LogBudget = field(init=False)
     # The list's glimpse (last prompt, reply, files changed), ahead of the store: ``view``

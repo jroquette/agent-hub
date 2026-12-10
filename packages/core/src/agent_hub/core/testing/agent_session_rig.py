@@ -13,6 +13,7 @@ from agent_hub.core.agent_sessions.control import (
     WorkdirSource,
 )
 from agent_hub.core.agent_sessions.driver import DriverHandle, PastSession
+from agent_hub.core.agent_sessions.hub_allow_rules import BoundedRead
 from agent_hub.core.agent_sessions.limits import SessionLimits
 from agent_hub.core.agent_sessions.links import ObservedSessionLookup
 from agent_hub.core.agent_sessions.records import LogRecord
@@ -111,13 +112,15 @@ def build_rig(
     hidden_environment: Callable[[str], CredentialNames] | None = None,
     restriction_of: Callable[[AgentSession], SessionRestriction | None] | None = None,
     temp_dir: str | None = None,
+    hub_settings: BoundedRead | None = None,
 ) -> Rig:
     """A rig; ``replies`` script the fake driver per user message; ``observed_sessions`` says
     which Claude sessions have an observed twin; ``session_title`` the title Claude Code gave
     a session; ``workdirs`` lists the projects' folders (the demo hub by default);
     ``repo_changes`` reads their repositories; ``hidden_environment`` names each project's
     declared credentials; ``restriction_of`` rebuilds a reopened session's restriction;
-    ``temp_dir`` is ``hub web``'s temp folder."""
+    ``temp_dir`` is ``hub web``'s temp folder; ``hub_settings`` reads the hub's settings
+    files."""
     fake = driver or InMemorySessionDriver(replies=replies, past_sessions=past_sessions)
     store = store or InMemoryAgentSessionStore()
     clock = Clock()
@@ -134,5 +137,6 @@ def build_rig(
         hidden_environment=hidden_environment,
         restriction_of=restriction_of,
         temp_dir=temp_dir,
+        hub_settings=hub_settings,
     )
     return Rig(control=control, driver=fake, store=store, clock=clock)

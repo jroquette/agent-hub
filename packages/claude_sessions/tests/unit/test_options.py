@@ -1,5 +1,6 @@
 """The options the adapter hands the SDK (AC-165.3, E15)."""
 
+import json
 import os
 import stat
 from pathlib import Path
@@ -166,6 +167,46 @@ def test_leaves_tools_alone_when_session_has_all_tools() -> None:
     assert options.disallowed_tools == []
     assert options.strict_mcp_config is False
     assert options.add_dirs == []
+
+
+# ADR 0070, P9
+def test_passes_hub_allow_rules_when_session_unrestricted() -> None:
+    rules = ("Bash(git status)", "Read(*)")
+
+    options = sdk_options(
+        _spec(allowed_rules=rules), can_use_tool=_can_use_tool, cli_path=CLI, environ={}
+    )
+    read_only = sdk_options(
+        _spec(allowed_rules=rules, tool_access="read_only"),
+        can_use_tool=_can_use_tool,
+        cli_path=CLI,
+        environ={},
+    )
+
+    assert options.allowed_tools == ["Bash(git status)", "Read(*)"]
+    assert read_only.allowed_tools == ["Read", "Grep", "Glob"]
+
+
+# AC-3, E4: the hub's sandbox settings decide; no session skips the permission checks.
+@pytest.mark.parametrize("mode", ["default", "acceptEdits", "plan", "auto"])
+@pytest.mark.parametrize("ultracode", [False, True])
+def test_never_sets_sandbox_or_bypass_when_session_starts(
+    mode: PermissionMode, *, ultracode: bool
+) -> None:
+    spec = _spec(
+        mode=mode,
+        ultracode=ultracode,
+        allowed_rules=("Bash(git status)",),
+        add_dirs=("/hubs/demo-api",),
+    )
+
+    options = sdk_options(spec, can_use_tool=_can_use_tool, cli_path=CLI, environ={})
+
+    assert options.sandbox is None
+    assert options.permission_mode == mode
+    assert options.extra_args == {}
+    settings = {} if options.settings is None else json.loads(options.settings)
+    assert set(settings) <= {"ultracode"}
 
 
 def _investigation_policy(tmp_path: Path) -> ToolPolicy:

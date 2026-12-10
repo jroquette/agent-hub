@@ -18,7 +18,10 @@ A ``read_only`` session (ADR 0046) gets only ``READ_ONLY_TOOLS``: they are its w
 (``tools``) and allowed outright (``allowed_tools``); every tool that writes, runs a command or
 reaches the network is removed as well (``disallowed_tools``) and no MCP server loads
 (``strict_mcp_config`` with none given). The setting sources stay, so the project's guard hooks
-still run; ``PermissionBridge`` denies any other request such a session still makes.
+still run; ``PermissionBridge`` denies any other request such a session still makes. Any other
+session's ``allowed_tools`` are the hub's own allow rules control passed
+(``StartSpec.allowed_rules``, ADR 0070). No session gets sandbox settings or a mode that skips
+the permission checks: the hub's settings decide (E4).
 """
 
 import json
@@ -135,7 +138,7 @@ def sdk_options(
     read_only = spec.tool_access == "read_only"
     return ClaudeAgentOptions(
         tools=_tools(policy, read_only=read_only),
-        allowed_tools=list(READ_ONLY_TOOLS) if read_only else [],
+        allowed_tools=list(READ_ONLY_TOOLS) if read_only else list(spec.allowed_rules),
         disallowed_tools=list(WRITE_TOOLS) if read_only else [],
         strict_mcp_config=read_only,
         add_dirs=list(spec.add_dirs),
