@@ -614,6 +614,30 @@ def test_guard_ask_in_auto_becomes_card_when_real_guard_asks(guarded_hub: _Guard
     assert not (repo / "docs" / "adr" / "0071-y.md").exists()
 
 
+def test_accepts_edits_in_workspace_when_session_accepts_edits(guarded_hub: _GuardedHub) -> None:
+    """Review finding F4: the workspace folders are ``add_dirs``, so ``acceptEdits`` edits them
+    with no card, as it edits the cwd; a guarded path still asks (restricting writes in the main
+    checkout is AGH-909)."""
+    web = guarded_hub.web
+    repo, temp_dir = web.repo.resolve(), web.temp_dir.resolve()
+    in_repo = ToolCall("Write", {"file_path": f"{repo}/accepted.md", "content": "repo\n"})
+    in_temp = ToolCall("Write", {"file_path": f"{temp_dir}/accepted.txt", "content": "temp\n"})
+    guarded = ToolCall("Write", {"file_path": f"{repo}/docs/adr/0072-z.md", "content": "# 0072\n"})
+    keys = [_call_key(call.name, call.input) for call in (in_repo, in_temp, guarded)]
+
+    records = guarded_hub.run("acceptEdits", [in_repo, in_temp, guarded])
+
+    assert _requests_per_call(records) == dict(zip(keys, (0, 0, 1), strict=True))
+    requests = [r["body"] for r in records if r["kind"] == "permission.request"]
+    assert [r["tool"] for r in requests] == ["Write"], requests
+    assert str(requests[0]["reason"]).startswith("[hub guard]"), requests
+    results = _results(records)
+    assert [results[key][0] for key in keys] == [False, False, True], results
+    assert (repo / "accepted.md").read_text(encoding="utf-8") == "repo\n"
+    assert (temp_dir / "accepted.txt").read_text(encoding="utf-8") == "temp\n"
+    assert not (repo / "docs" / "adr" / "0072-z.md").exists()
+
+
 def test_never_writes_trust_when_session_starts(guarded_hub: _GuardedHub) -> None:
     """ADR 0070, "No trust write": a session leaves no trust entry for the hub in
     ``HOME/.claude.json``; what the CLI itself writes there (its own state) is allowed."""

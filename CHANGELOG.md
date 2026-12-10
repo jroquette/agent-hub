@@ -22,7 +22,10 @@ Entries before 0.11.0 were written afterwards from the merged PR titles.
   ended to make room, nor closed for being idle. The API's 429 `limit` problem has a new `sessions` member.
 - In `hub web` sessions, reads of the hub, its repos and the temp folder run without a card, and the hub's own
   `permissions.allow` rules apply, as in a trusted terminal (AGH-905). The "Session started" line lists what was
-  passed. In `auto`, a guard ask now shows you a card with the guard's reason and the call (the file's content, the
+  passed. In `acceptEdits`, these folders also take edits with no card, as the session's own folder does: such a
+  session can edit the hub, each repo's main checkout and the temp folder. The guard's paths
+  (`guard.ask_before_edit`, a test's assertions) still ask. Restricting writes in the main checkout is AGH-909. In
+  `auto`, a guard ask now shows you a card with the guard's reason and the call (the file's content, the
   diff or the command), with Allow once and Deny, instead of being denied. Terminal sessions in `auto` still deny it.
   A hub gets the new guard when it bumps `platform.version` and runs `hub sync`. Permission requests carry a new
   `reason`, and the `init` record a new `workspace` member.

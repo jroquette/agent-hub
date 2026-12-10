@@ -21,8 +21,9 @@ them; the routes and frames are in [API.md](../API.md#agent-sessions), the produ
   `tool_access` is `all`, or `read_only` for a session only the server starts (a discovery,
   [ADR 0046](../adr/0046-read-only-discovery-sessions.md)): `Read`, `Grep` and `Glob` are its whole tool set, no MCP
   server, every other tool request denied without asking; stored with the session (migration 0009) so a reopened one
-  keeps it. `add_dirs` are folders the server resolved for it to read besides its own. `allowed_rules` are the hub's
-  own `permissions.allow` rules, passed as the CLI's allowed tools.
+  keeps it. `add_dirs` are folders the server resolved for it besides its own: it reads them and, in `acceptEdits`,
+  edits them with no card, as its own (the guard's paths still ask; restricting writes in the main checkout is
+  AGH-909). `allowed_rules` are the hub's own `permissions.allow` rules, passed as the CLI's allowed tools.
 - Workspace ([ADR 0070](../adr/0070-hub-web-sessions-guard-asks-and-permissions.md), AGH-905). Claude Code drops the
   allow side of a project settings file in a folder it does not trust, and an SDK session never shows the trust
   dialog, so `hub web` passes that side itself. A session with every tool and no restriction (not an investigation,
