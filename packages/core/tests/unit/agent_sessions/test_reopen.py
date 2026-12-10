@@ -643,7 +643,8 @@ async def test_reopen_after_crash_sends_message_once_when_restarted_twice(
     first = make_rig(store=store, past_sessions=(CONVERSATION,))
     await _restart(first)
     # The control writes the turn's ``result`` before the row's status: wait for the row to
-    # settle (its turn over, it writes nothing more); left running, it then crashes unstopped.
+    # settle (its turn over, it writes nothing more). It stays live, not stopped, while the
+    # second control reads, as after a crash.
     await first.until_status("s-run", "idle")
 
     second = make_rig(store=store, past_sessions=(CONVERSATION,))
@@ -662,7 +663,8 @@ async def test_reopen_after_crash_again_when_work_went_on_after_reopen(
     first = make_rig(store=store, past_sessions=(CONVERSATION,))
     await _restart(first)
     # The control writes the turn's ``result`` before the row's status: wait for the row to
-    # settle (its turn over, it writes nothing more); left running, it then crashes unstopped.
+    # settle (its turn over, it writes nothing more). It stays live, not stopped, while the
+    # second control reads, as after a crash.
     await first.until_status("s-run", "idle")
     kind, by, body = _message("web")
     more = LogRecord(seq=store.get("s-run").last_seq + 1, at=AT, kind=kind, by=by, body=body)
