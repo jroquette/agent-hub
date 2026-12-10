@@ -125,7 +125,12 @@ from agent_hub.core.agent_sessions.links import AgentSessionLink, ObservedSessio
 from agent_hub.core.agent_sessions.live_session import LiveSession, OpenRequest
 from agent_hub.core.agent_sessions.log_caps import Full, LogBudget, Truncated
 from agent_hub.core.agent_sessions.message_file import decode_message_file
-from agent_hub.core.agent_sessions.permission_input import card_input, clip_reason, is_guard_ask
+from agent_hub.core.agent_sessions.permission_input import (
+    card_input,
+    clip_reason,
+    is_guard_ask,
+    stored_card_input,
+)
 from agent_hub.core.agent_sessions.permission_policy import (
     closed_answer,
     deadline,
@@ -1451,15 +1456,18 @@ class AgentSessionControl:
         *,
         by: RecordBy,
         reserved: bool = False,
+        stored: dict[str, JsonValue] | None = None,
     ) -> int | None:
         """Store the redacted copy of a record and publish the raw one; its ``seq``, or None
-        when the log is full (the session then ends ``log_full``)."""
+        when the log is full (the session then ends ``log_full``). ``stored`` is the body the
+        stored copy is redacted from, when it is not ``body``."""
         reserved = reserved or live.ended or kind in _RESERVED_KINDS
         async with live.emit_lock:
             now = self._clock()
             raw = LogRecord(seq=live.last_seq + 1, at=now, kind=kind, by=by, body=body)
+            source = raw if stored is None else raw.model_copy(update={"body": stored})
             admission = live.budget.admit(
-                record_text.redacted(raw, self._limits), reserved=reserved
+                record_text.redacted(source, self._limits), reserved=reserved
             )
             if not isinstance(admission, Full):
                 try:
@@ -1716,7 +1724,10 @@ class AgentSessionControl:
             suggestions=view.suggestions,
             reason=view.reason,
         ).as_body()
-        await self._emit(live, "permission.request", body, by="driver")
+        # The stored card is cut from the redacted input, never redacted after the cut: a cut
+        # inside a secret would leave a part of it no rule recognises (record_text).
+        stored = body | {"input": stored_card_input(request.tool, request.input)} if guard else None
+        await self._emit(live, "permission.request", body, by="driver", stored=stored)
         await self._sync(live)
 
     async def _on_result(self, live: LiveSession, result: TurnResult) -> None:

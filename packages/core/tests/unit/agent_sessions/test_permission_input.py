@@ -1,6 +1,8 @@
 from collections.abc import Callable
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from pydantic import JsonValue
 
 from agent_hub.core.agent_sessions.agent_session import PermissionDecision
@@ -13,6 +15,7 @@ from agent_hub.core.agent_sessions.errors import InvalidDecisionError
 from agent_hub.core.agent_sessions.permission_input import (
     CARD_INPUT_BYTES,
     GUARD_PREFIX,
+    MAX_CARD_VALUES,
     card_input,
     clip_reason,
     is_guard_ask,
@@ -94,6 +97,91 @@ def test_clips_guard_card_input_when_tool_input_given(
         assert isinstance(command, str)
         assert command.startswith("echo xxx")
         assert len(command.encode()) > CARD_INPUT_BYTES // 2
+
+
+def test_drops_edits_when_many_short_edits_over_limit() -> None:
+    edits: list[JsonValue] = [_edit(f"a{i}", f"b{i}") for i in range(3000)]
+    tool_input: dict[str, JsonValue] = {"file_path": "/w/a.py", "edits": edits}
+    emptied: dict[str, JsonValue] = {"file_path": "", "edits": [_edit("", "") for _ in edits]}
+    assert text_bytes(emptied) > CARD_INPUT_BYTES
+
+    card = card_input("MultiEdit", tool_input, CARD_INPUT_BYTES)
+
+    assert card is not None
+    assert text_bytes(card) <= CARD_INPUT_BYTES
+    assert card["truncated"] is True
+    assert card["file_path"] == "/w/a.py"
+    kept = card["edits"]
+    assert isinstance(kept, list)
+    assert 0 < len(kept) < len(edits)
+    assert kept == edits[: len(kept)]
+
+
+def test_drops_key_when_key_alone_over_limit() -> None:
+    huge = "k" * (1024 * 1024)
+    tool_input: dict[str, JsonValue] = {"file_path": "/w/a.py", "content": "x", huge: 1}
+
+    card = card_input("Write", tool_input, CARD_INPUT_BYTES)
+
+    assert card == {"file_path": "/w/a.py", "content": "x", "truncated": True}
+
+
+class _CountingList(list[JsonValue]):
+    """A list that counts the items each pass reads through ``iter``."""
+
+    passes: list[int]
+
+    def __iter__(self):  # type: ignore[no-untyped-def]
+        self.passes.append(0)
+        for item in super().__iter__():
+            self.passes[-1] += 1
+            yield item
+
+
+def test_reads_at_most_max_card_values_when_input_has_many_values() -> None:
+    many = _CountingList(["a"] * 200_000)
+    many.passes = []
+
+    card = card_input("Other", {"items": many}, CARD_INPUT_BYTES)
+
+    assert card is not None
+    assert text_bytes(card) <= CARD_INPUT_BYTES
+    items = card["items"]
+    assert isinstance(items, list)
+    assert len(items) < MAX_CARD_VALUES
+    # One pass measures the whole input's JSON; the cut reads at most MAX_CARD_VALUES items.
+    assert len(many.passes) == 2
+    assert many.passes[0] == len(many)
+    assert many.passes[1] <= MAX_CARD_VALUES + 1
+
+
+_SCALARS = st.none() | st.booleans() | st.integers() | st.text(max_size=300)
+_VALUES = st.recursive(
+    _SCALARS,
+    lambda inner: st.lists(inner, max_size=40) | st.dictionaries(st.text(max_size=80), inner),
+    max_leaves=400,
+)
+
+
+@settings(max_examples=150, deadline=None)
+@given(
+    tool=st.sampled_from(["Write", "Edit", "MultiEdit", "Bash", "Other"]),
+    tool_input=st.dictionaries(
+        st.sampled_from(["file_path", "content", "edits", "command", "truncated"])
+        | st.text(max_size=200),
+        _VALUES,
+    ),
+    limit=st.integers(min_value=18, max_value=4096),
+)
+def test_keeps_card_within_limit_when_any_input_given_property(
+    tool: str, tool_input: dict[str, JsonValue], limit: int
+) -> None:
+    card = card_input(tool, tool_input, limit)
+
+    assert card is not None
+    assert text_bytes(card) <= limit
+    if card != tool_input:
+        assert card["truncated"] is True
 
 
 def test_keeps_card_input_when_input_within_limit() -> None:
@@ -191,3 +279,31 @@ async def test_keeps_suggestions_when_reason_is_not_guard(make_rig: MakeRig) -> 
     assert view.reason == clip_reason(reason, 4 * 1024)
     assert stored["reason"] == view.reason
     assert "input" not in stored
+
+
+GITHUB_TOKEN = "ghp_" + "Ab1" * 12
+
+
+@pytest.mark.anyio
+async def test_stores_no_part_of_secret_when_clip_falls_inside_it(make_rig: MakeRig) -> None:
+    plain = card_input("Write", {"file_path": "/w/a.py", "content": BIG})
+    assert plain is not None
+    shown = plain["content"]
+    assert isinstance(shown, str)
+    cut = len(shown) - 1  # the characters kept before the "…"
+    start = cut - 6  # the clip keeps "ghp_Ab", which no redaction rule recognises alone
+    content = BIG[: start - 1] + " " + GITHUB_TOKEN + " " + BIG[start:]
+    request = GUARD_ASK.model_copy(update={"input": {"file_path": "/w/a.py", "content": content}})
+    live = card_input("Write", request.input)
+    assert live is not None
+    assert str(live["content"]).endswith(" " + GITHUB_TOKEN[:6] + "…")
+    assert GITHUB_TOKEN not in str(live["content"])
+    rig = await _waiting(make_rig, request)
+
+    stored = _stored_request(rig)
+
+    stored_input = stored["input"]
+    assert isinstance(stored_input, dict)
+    assert stored_input["truncated"] is True
+    assert "ghp_" not in str(stored_input)
+    assert text_bytes(stored_input) <= CARD_INPUT_BYTES
