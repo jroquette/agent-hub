@@ -724,6 +724,16 @@ routes still never call Linear.
   only for `AskUserQuestion`; `mode` (`default` or `acceptEdits`) only for plan approval, applied after the allow.
   Other combinations are 422. The first answer stands (a second is 409); none within the permission timeout (a day by
   default) is a deny by `timeout`.
+- **Permission requests** (AGH-905, [ADR 0070](adr/0070-hub-web-sessions-guard-asks-and-permissions.md)). A
+  `permission.request` body and `GET /{id}`'s open request carry `reason`: why the hook that asked did (at most
+  4 KiB), else `null`. A guard ask (its `reason` starts with `[hub guard]`) has no suggestions, so `always` is 422,
+  and its `input` is the tool call: `file_path` and `content` for a Write, `old_string` and `new_string` for an Edit,
+  `edits` for a MultiEdit, `command` for Bash, with the tool's other fields. Its strings are clipped so the JSON is at
+  most 64 KiB, and `"truncated": true` is added when any was cut. Any other tool request's `input` stays `null`.
+- **The `init` body's `workspace`** (AGH-905): `{add_dirs, allow_rules, problems}`, lists of strings. `add_dirs` are
+  the folders the session may read besides its cwd, `allow_rules` the hub's `permissions.allow` rules it got as
+  allowed tools, and `problems` one line per hub settings file that passed no rule (`<file>: <why>`). An
+  investigation or a discovery session gets no workspace folder and no rule.
 - **Records.** Each record is `{seq, at, kind, by, body}`. Kinds: `init`, `text`, `thinking`, `tool.call` (Edit and
   Write carry a unified `diff`), `tool.result` (at most 64 KiB, then `truncated` and `original_bytes`; a file tool's result carries the
   engine's `diff` with the file's real line numbers when Claude reported one), `todos`,

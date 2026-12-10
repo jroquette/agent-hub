@@ -21,17 +21,36 @@ them; the routes and frames are in [API.md](../API.md#agent-sessions), the produ
   `tool_access` is `all`, or `read_only` for a session only the server starts (a discovery,
   [ADR 0046](../adr/0046-read-only-discovery-sessions.md)): `Read`, `Grep` and `Glob` are its whole tool set, no MCP
   server, every other tool request denied without asking; stored with the session (migration 0009) so a reopened one
-  keeps it. `add_dirs` are folders the server resolved for it to read besides its own.
+  keeps it. `add_dirs` are folders the server resolved for it to read besides its own. `allowed_rules` are the hub's
+  own `permissions.allow` rules, passed as the CLI's allowed tools.
+- Workspace ([ADR 0070](../adr/0070-hub-web-sessions-guard-asks-and-permissions.md), AGH-905). Claude Code drops the
+  allow side of a project settings file in a folder it does not trust, and an SDK session never shows the trust
+  dialog, so `hub web` passes that side itself. A session with every tool and no restriction (not an investigation,
+  not a discovery), started or reopened, gets as `add_dirs` the hub, the repos the workdir listing keeps and
+  `hub web`'s temp folder (`workspace.py`; a folder that is or holds the cwd is left out), and as `allowed_rules`
+  the `permissions.allow` rules of the hub's `.claude/settings.json` and `.claude/settings.project.json`
+  (`hub_allow_rules.py`: at most 1 MiB a file, 500 rules, 1 KiB a rule; a file that fails passes no rule and is named
+  in `problems`). Claude Code's own read rules then decide what runs without a card. A `git fetch`, a redirect to a
+  file, `$(…)` and anything outside these folders still ask. With Claude Code's sandbox off (as in the end-to-end
+  tests), three read shapes still ask too, left to a follow-up ticket: `cd <dir> && <relative read>` (such as
+  `cd <repo> && grep -n hello README.md | head -20`) while a `Read()` deny rule exists, `cd <repo> && git log`, and
+  `git -C <repo> log`.
 - Driver events, a closed union: `init` (Claude's `session_id`, model, slash commands), `text.delta`, `text`,
   `thinking`, `tool.call`, `tool.result`, `todos`, `permission.request` (`request_kind`: `tool`,
-  `ask_user_question`, `plan_approval`; suggestions), `permission.closed` (the CLI cancelled a parked request
-  nobody answered yet; never a record of its own: control closes the request with a `permission.decision`
-  `by: closed`), `result` (cost, usage, terminal reason), `error`, `exited`.
+  `ask_user_question`, `plan_approval`; suggestions; `reason`, why the hook that asked did), `permission.closed`
+  (the CLI cancelled a parked request nobody answered yet; never a record of its own: control closes the request
+  with a `permission.decision` `by: closed`), `result` (cost, usage, terminal reason), `error`, `exited`.
 - `ClaudeSdkSessionDriver` (`claude_sessions/sdk_driver.py`, `claude-agent-sdk==0.2.165`): one `ClaudeSDKClient` per
   session, streaming input, partial messages, `can_use_tool` parked on a future, `cli_path` = the absolute
   `shutil.which("claude")` of `hub web`'s `PATH`; setting sources stay the CLI's defaults (CLAUDE.md, hooks, skills,
   agents load). Mode `default` maps to the CLI's own name when it differs; a mode is always passed (the CLI's default
-  is `auto`).
+  is `auto`). Every session it starts has `AGENT_HUB_WEB_SESSION=1` in its environment, set after the extras, so in
+  `auto` the hub's guard keeps its ask and the owner gets a card. `PermissionBridge` passes the hook's
+  `decision_reason` as the request's `reason`.
+- Guard asks (`permission_input.py`). A request whose `reason` starts with `[hub guard]` offers no suggestion, so no
+  "Always allow". Its `input` is the call itself (a Write's content, an Edit's texts, each MultiEdit edit, a Bash
+  command), its strings clipped fairly so the whole JSON is at most 64 KiB, with `"truncated": true` when any was cut.
+  The reason is clipped to 4 KiB, like a summary. The live copy is raw; the stored copy is redacted.
 - `CloudLauncher` (`cloud.py`), implemented by `ClaudeCloudLauncher`: `claude -p --cloud <id> --output-format json`,
   argv only, 60 s and 64 KiB. Starting a cloud session is link-out guidance (`claude --cloud` needs a terminal).
 - `AgentSessionStore` (`store.py`), implemented by `SqliteAgentSessionStore`: tables `agent_sessions` and
@@ -212,6 +231,15 @@ The chat at `/agent-sessions/:id` (`apps/web/src/screens/agent-session/`) is a f
   - AC-264.6 An answered question keeps each question with the answer given, read from the `permission.decision`
     record's `answers`, and its outcome reads Answered or Skipped (not Allowed once); a plan reads "Plan approved ·
     <mode>" (the decision's `mode`) or "Kept planning".
+  - Guard card (AGH-905, [ADR 0070](../adr/0070-hub-web-sessions-guard-asks-and-permissions.md)). A card whose
+    request has a `reason` shows it; when the hub's guard asked, it reads "The hub guard asks: <reason>". The card
+    shows the call: what a Write will write and the old and new text of an Edit or of each MultiEdit edit as diffs, or
+    the whole Bash command. "Truncated: the call is longer than shown (64 KiB)." follows a clipped call. It offers
+    Allow once and Deny only, in every mode, `auto` included.
+- **Session started.** The `init` record shows as a "Session started" notice. Under it, a closed "Passed to
+  Claude: N folders, M allow rules" lists the folders and rules `hub web` passed (AGH-905); each hub settings file that
+  passed no rule shows as a warning, "Hub allow rules not passed: <problem>". A session that got nothing shows
+  neither.
 - **Composer.** Grows up to 40% of the viewport. The draft is saved to `ah.chat.draft.<id>` in the browser after
   500 ms (not above 64 KiB), restored on reload, cleared once a send is accepted. It has focus on open unless a
   permission is pending and keeps it after Send. Enter does not send during IME composition or within 500 ms after
@@ -1006,8 +1034,13 @@ the menus are the web app's. AC-681.9 and AC-681.10 are for the owner to confirm
 
 - The platform implements no agent loop and calls no model; the children are the user's own `claude` with its own
   login. No platform code reads a token or opens `~/.claude/.credentials.json`.
-- A child's environment is `hub web`'s own plus `AGENT_HUB_WEB_URL` (the bound address); never the token or the
-  cookie name. Its stderr is discarded; no shell is used anywhere.
+- A child's environment is `hub web`'s own plus `AGENT_HUB_WEB_URL` (the bound address) and
+  `AGENT_HUB_WEB_SESSION=1`; never the token or the cookie name. Its stderr is discarded; no shell is used anywhere.
+- `AGENT_HUB_WEB_SESSION=1` only keeps a guard ask an ask in `auto`: a deny stays a deny and nothing becomes an allow.
+  The guard and the deny rules beat the hub's allow rules a session gets. `hub web` never writes `~/.claude.json` (no
+  trust entry); a test under `tests/e2e` checks that no source names it.
+- A session gets the hub's allow rules from the hub's two settings files only, never from a repo, a worktree or
+  `~/.claude`; an investigation or a discovery gets neither those rules nor the workspace folders.
 - Never a bypass mode (`bypassPermissions`, `dontAsk`); `auto` is accepted and offered by every app
   ([ADR 0059](../adr/0059-auto-mode-offered-in-every-app.md)), preselected only by the dev app of `make playground`
   ([ADR 0036](../adr/0036-live-playground-and-auto-mode.md)); never a path from the browser.
@@ -1027,7 +1060,7 @@ the menus are the web app's. AC-681.9 and AC-681.10 are for the owner to confirm
 - A workdir is listed only when its real path is owned by the current user and not group- or world-writable; the hub
   registry writes (`POST`/`DELETE /hubs`) need this server's exact `Origin`.
 - "Always allow" applies only an `addRules` suggestion with behaviour `allow` and destination `localSettings`; every
-  other suggestion is dropped before it is stored or shown, and refused (422).
+  other suggestion is dropped before it is stored or shown, and refused (422). A guard ask carries no suggestion.
 - `claude_agent_sdk` is imported only by `claude_sessions`; core never imports it; `cli` never imports the adapter.
 
 ## Decisions
@@ -1040,6 +1073,8 @@ the menus are the web app's. AC-681.9 and AC-681.10 are for the owner to confirm
   lowlight, rendered without an HTML path.
 - [ADR 0046](../adr/0046-read-only-discovery-sessions.md) (proposed): the `read_only` tool profile of a discovery
   session.
+- [ADR 0070](../adr/0070-hub-web-sessions-guard-asks-and-permissions.md) (proposed): guard asks as owner cards in
+  `auto`, and the workspace folders and hub allow rules a session gets.
 - [ADR 0019](../adr/0019-metadata-only-events-and-redaction.md): the redaction rule set the stored copy uses.
 - [ADR 0024](../adr/0024-learning-actions-from-the-app.md): off in the container, as hubs are read-only there.
 

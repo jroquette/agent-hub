@@ -114,7 +114,9 @@ asks before edits to `plugin/hub-workflow/hooks/`, `plugin/<project>/hooks/`, `.
 a sandbox: it matches tool input and Bash text by pattern, so a determined agent can get round it. It has one
 exception, the launcher-folder rule (below): for `./hub pr-watch` that rule is the only check between a sandboxed
 write and an unsandboxed run with no prompt. A hook's `ask` prompts in every Claude Code mode, so in a session whose
-`permission_mode` is `auto` the guard turns each `ask` into a `deny` with the same reason and a note (AGH-430). The real limits are
+`permission_mode` is `auto` the guard turns each `ask` into a `deny` with the same reason and a note (AGH-430), except
+in a session `hub web` drives (`AGENT_HUB_WEB_SESSION=1`), where the ask stays an ask and reaches the owner as a card
+(AGH-905, [ADR 0070](../adr/0070-hub-web-sessions-guard-asks-and-permissions.md)). The real limits are
 OS permissions and Claude Code's permission rules; the extension's trust boundary is the ask on hooks folder edits. The
 settings' denies and sandbox are defense in depth (sandboxed Bash runs without a prompt; excluded commands take the
 normal permission flow). The sandbox keeps writes in the workspace and `$TMPDIR` and the network to the HTTP(S)
@@ -434,6 +436,10 @@ call nobody chose to confirm. Proof: `packages/generator/tests/integration/test_
   unchanged, without the note.
 - **AC-430.4** Given auto mode, when the guard turns an ask into a deny, then the decision it records through the
   event sensor is `kind: deny` under the ask's `rule`.
+- **AGH-905** Given auto mode in a session whose environment has `AGENT_HUB_WEB_SESSION` exactly `1` (every session
+  `hub web` drives), when the guard would ask, then it still asks with the unchanged reason, and `hub web` shows the
+  owner a card. Any other value, empty or unset, keeps AC-430.1. The variable never turns a deny into an ask or
+  anything into an allow.
 
 ## Decisions
 

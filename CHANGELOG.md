@@ -20,6 +20,12 @@ Entries before 0.11.0 were written afterwards from the merged PR titles.
   sessions (AGH-906). The new-session dialog says "4 sessions open, all busy or waiting for you" and links each
   session with its title and status, so you can pick one to close. A session that waits for your answer is never
   ended to make room, nor closed for being idle. The API's 429 `limit` problem has a new `sessions` member.
+- In `hub web` sessions, reads of the hub, its repos and the temp folder run without a card, and the hub's own
+  `permissions.allow` rules apply, as in a trusted terminal (AGH-905). The "Session started" line lists what was
+  passed. In `auto`, a guard ask now shows you a card with the guard's reason and the call (the file's content, the
+  diff or the command), with Allow once and Deny, instead of being denied. Terminal sessions in `auto` still deny it.
+  A hub gets the new guard when it bumps `platform.version` and runs `hub sync`. Permission requests carry a new
+  `reason`, and the `init` record a new `workspace` member.
 
 ### Fixed
 

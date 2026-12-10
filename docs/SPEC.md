@@ -709,7 +709,12 @@ in [design/agent-sessions.md](design/agent-sessions.md)):
   (never a path from the browser), with the CLI's default setting sources: the workdir's CLAUDE.md, the hub's hooks
   (the guard still applies, before any prompt; in `auto` its ask becomes an owner card, and the session gets the
   workspace folders and the hub's allow rules, [ADR 0070](adr/0070-hub-web-sessions-guard-asks-and-permissions.md)),
-  skills and agents. The SDK is the optional extra
+  skills and agents. A session with every tool and no restriction may read the hub, its repos and `hub web`'s temp
+  folder, and gets the `permissions.allow` rules of the hub's `.claude/settings.json` and
+  `.claude/settings.project.json`, so these reads run without a card, as in a trusted terminal (AGH-905). The guard and
+  the deny rules still win, `hub web` never writes trust to `~/.claude.json`, and the chat's "Session started" line
+  lists what it passed. A guard card shows the guard's reason and the call, with Allow once and Deny only. The SDK is
+  the optional extra
   `agent-hub[sessions]`, which a hub's `./hub web` installs on its own (AGH-863; every other `./hub` command runs
   without it); without it, or without `claude`, the screen says why and every write answers 503.
 - **Control.** Send messages (also while a turn runs), interrupt, answer permission prompts (allow once, deny with a
