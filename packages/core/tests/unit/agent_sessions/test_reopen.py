@@ -642,7 +642,10 @@ async def test_reopen_after_crash_sends_message_once_when_restarted_twice(
     _stored(store, "s-run", RUNNING, _message("web"), _task("running"))
     first = make_rig(store=store, past_sessions=(CONVERSATION,))
     await _restart(first)
-    await first.until(lambda: "result" in first.kinds("s-run"))
+    # The control writes the turn's ``result`` before the row's status: wait for the row to
+    # settle, then stop the first control so it writes nothing while the second one reads.
+    await first.until_status("s-run", "idle")
+    await first.control.shutdown()
 
     second = make_rig(store=store, past_sessions=(CONVERSATION,))
     candidates = await second.control.reopen_candidates()
@@ -659,7 +662,10 @@ async def test_reopen_after_crash_again_when_work_went_on_after_reopen(
     _stored(store, "s-run", RUNNING, _message("web"), _task("running"))
     first = make_rig(store=store, past_sessions=(CONVERSATION,))
     await _restart(first)
-    await first.until(lambda: "result" in first.kinds("s-run"))
+    # The control writes the turn's ``result`` before the row's status: wait for the row to
+    # settle, then stop the first control so it writes nothing while the second one reads.
+    await first.until_status("s-run", "idle")
+    await first.control.shutdown()
     kind, by, body = _message("web")
     more = LogRecord(seq=store.get("s-run").last_seq + 1, at=AT, kind=kind, by=by, body=body)
     store.append("s-run", [more])
