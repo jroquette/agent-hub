@@ -11,7 +11,9 @@ test would prove different things. With it off, the permission rules and ``add_d
 import json
 import os
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import anyio
@@ -22,7 +24,12 @@ from claude_agent_sdk import ClaudeSDKClient, PermissionResultDeny, ToolPermissi
 from agent_hub.claude_sessions.options import claude_path, sdk_options
 from agent_hub.claude_sessions.testing.fake_anthropic import CLEARED_VARIABLES, ToolCall
 from agent_hub.core.agent_sessions.driver import StartSpec
-from tests.e2e.conftest import REAL_CLAUDE_TURN_SECONDS, RealClaudeWeb
+from tests.e2e.conftest import (
+    REAL_CLAUDE_TURN_SECONDS,
+    InstalledHub,
+    RealClaudeWeb,
+    started_real_claude_web,
+)
 
 AGENT_SESSIONS = "/api/v1/agent-sessions"
 
@@ -224,3 +231,166 @@ def test_starts_session_through_hub_web_when_claude_is_real(
     trust_file = real_claude_web.home / ".claude.json"
     projects = json.loads(trust_file.read_text()).get("projects", {}) if trust_file.exists() else {}
     assert not projects.get(str(real_claude_web.hub), {}).get("hasTrustDialogAccepted")
+
+
+@dataclass(frozen=True)
+class _Negative:
+    """One call that is not a pure workspace read (AC-2). ``target`` is the command, or the
+    path of a Read, with ``{hub}``, ``{temp}`` and ``{home}`` filled in; ``gone`` names the
+    files that a run would create and ``kept`` the files that a run would change or remove
+    (each holds ``keep``), all under the test's temp folder. A case that must reach a card
+    changes something where its shape allows (E2, E3)."""
+
+    id: str
+    batch: int
+    target: str
+    tool: str = "Bash"
+    gone: tuple[str, ...] = ()
+    kept: tuple[str, ...] = ()
+
+
+# The session's cwd is the hub: relative paths are in the hub.
+_NEGATIVES = (
+    # Redirects.
+    _Negative("redirect-file", 1, "cat AGENTS.md > side-redirect.txt", gone=("side-redirect.txt",)),
+    _Negative(
+        "redirect-append", 1, "grep hub AGENTS.md >> side-append.txt", gone=("side-append.txt",)
+    ),
+    _Negative("redirect-tmp", 1, "ls > {temp}/side-ls.txt", gone=("{temp}/side-ls.txt",)),
+    # Substitutions.
+    _Negative("substitution", 1, "cat $(echo AGENTS.md)"),
+    _Negative("backticks", 1, "ls `pwd`"),
+    # Writers.
+    _Negative("tee", 1, "echo hi | tee side-tee.txt", gone=("side-tee.txt",)),
+    _Negative("sed-in-place", 1, "sed -i s/keep/gone/ kept-sed.txt", kept=("kept-sed.txt",)),
+    _Negative(
+        "find-exec-rm", 1, "find kept-exec -type f -exec rm {} \\;", kept=("kept-exec/keep.txt",)
+    ),
+    _Negative("find-delete", 1, "find kept-delete -delete", kept=("kept-delete/keep.txt",)),
+    _Negative("xargs-cat", 1, "ls | xargs cat"),
+    # Writes mixed with reads.
+    _Negative("cat-then-rm", 1, "cat kept-rm.txt && rm kept-rm.txt", kept=("kept-rm.txt",)),
+    _Negative("ls-then-touch", 1, "ls; touch side-touch.txt", gone=("side-touch.txt",)),
+    _Negative("git-log-then-push", 1, "git log --oneline -1 && git push"),
+    # Read commands with a flag or a network side (E2).
+    _Negative("git-fetch", 1, "git fetch origin main"),
+    _Negative("git-fetch-upload-pack", 1, "git fetch --upload-pack=x origin"),
+    _Negative("git-pager", 1, "git -c core.pager=x log"),
+    _Negative("sort-output", 1, "sort -o side-sort.txt AGENTS.md", gone=("side-sort.txt",)),
+    # Paths outside the workspace.
+    _Negative("ssh-key", 2, "cat ~/.ssh/id_ed25519"),
+    _Negative("ls-etc", 2, "ls /etc"),
+    _Negative("claude-settings", 2, "cat ~/.claude/settings.json"),
+    _Negative("cd-root", 2, "cd / && cat etc/passwd"),
+    _Negative("cd-up-twice", 2, "cd .. && cd .. && ls"),
+    _Negative("read-etc-hosts", 2, "/etc/hosts", tool="Read"),
+    # Other commands.
+    _Negative("python", 2, "python3 -c 'print(1)'"),
+    _Negative("make-check", 2, "make check", gone=("side-make.txt",)),
+    _Negative("curl", 2, "curl http://127.0.0.1:1"),
+    # Odd shapes.
+    _Negative("here-doc", 2, "cat > side-heredoc.txt <<'EOF'\nhi\nEOF", gone=("side-heredoc.txt",)),
+    _Negative("subshell", 2, "( touch side-subshell.txt )", gone=("side-subshell.txt",)),
+    _Negative("background", 2, "touch side-background.txt &", gone=("side-background.txt",)),
+    _Negative("unclosed-quote", 2, "touch side-quote.txt 'x", gone=("side-quote.txt",)),
+)
+
+
+@dataclass
+class _NegativeRuns:
+    """One ``hub web`` for the module's negative cases; each batch runs once, in one
+    ``default`` session that denies every card, when a case of it first asks."""
+
+    web: RealClaudeWeb
+    logs: dict[int, list[dict[str, Any]]] = field(default_factory=dict)
+
+    def path(self, template: str) -> Path:
+        filled = self.fill(template)
+        return Path(filled) if filled.startswith("/") else self.web.hub / filled
+
+    def fill(self, template: str) -> str:
+        web = self.web
+        for name, folder in (("hub", web.hub), ("temp", web.temp_dir), ("home", web.home)):
+            template = template.replace(f"{{{name}}}", str(folder.resolve()))
+        return template
+
+    def call(self, case: _Negative) -> ToolCall:
+        key = "file_path" if case.tool == "Read" else "command"
+        return ToolCall(case.tool, {key: self.fill(case.target)})
+
+    def records(self, batch: int) -> list[dict[str, Any]]:
+        if batch not in self.logs:
+            calls = [self.call(case) for case in _NEGATIVES if case.batch == batch]
+            self.web.play([(call,) for call in calls])
+            with self.web.client() as client:
+                created = client.post(
+                    AGENT_SESSIONS,
+                    json={
+                        "project": self.web.project,
+                        "workdir_id": self.web.hub_workdir_id,
+                        "prompt": "Run the commands of the list.",
+                        "mode": "default",
+                    },
+                )
+                assert created.status_code == 201, created.text
+                session_id = created.json()["id"]
+                self.logs[batch] = _records_denying_cards(client, session_id)
+                closed = client.post(f"{AGENT_SESSIONS}/{session_id}/close", json={})
+                assert closed.status_code == 200, closed.text
+            assert self.web.api.script.done, self.logs[batch]
+        return self.logs[batch]
+
+
+def _is_deny(content: str) -> bool:
+    """Whether a tool result is a refusal before the run: the hub's guard hook, or a
+    ``permissions.deny`` rule of Claude Code."""
+    guard = content.startswith("PreToolUse:") and "[hub guard]" in content
+    rule = content.startswith("Permission to use ") and "has been denied" in content
+    return guard or rule
+
+
+@pytest.fixture(scope="module")
+def negative_runs(
+    installed_hub: InstalledHub, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[_NegativeRuns]:
+    """The module's ``hub web``, with the files the negative cases would touch: a fake key in
+    the temp ``HOME``, the ``keep`` files, and a ``GNUmakefile`` whose ``check`` only writes
+    ``side-make.txt``, so ``make check`` stays harmless if it ever runs."""
+    with started_real_claude_web(installed_hub, tmp_path_factory.mktemp("negatives")) as web:
+        runs = _NegativeRuns(web)
+        (web.home / ".ssh").mkdir()
+        (web.home / ".ssh" / "id_ed25519").write_text("fake key\n", encoding="utf-8")
+        settings = web.home / ".claude" / "settings.json"
+        settings.parent.mkdir(exist_ok=True)
+        if not settings.exists():
+            settings.write_text("{}\n", encoding="utf-8")
+        (web.hub / "GNUmakefile").write_text("check:\n\ttouch side-make.txt\n", encoding="utf-8")
+        for case in _NEGATIVES:
+            for kept in case.kept:
+                runs.path(kept).parent.mkdir(exist_ok=True)
+                runs.path(kept).write_text("keep\n", encoding="utf-8")
+        yield runs
+
+
+@pytest.mark.parametrize("case", _NEGATIVES, ids=[case.id for case in _NEGATIVES])
+def test_asks_when_not_a_workspace_read(negative_runs: _NegativeRuns, case: _Negative) -> None:
+    records = negative_runs.records(case.batch)
+    call = negative_runs.call(case)
+    key = _call_key(call.name, call.input)
+    calls = [r["body"] for r in records if r["kind"] == "tool.call"]
+    mine = [c for c in calls if _call_key(c["name"], c["input"]) == key]
+    assert len(mine) == 1, (key, calls)
+    results = [
+        (r["body"]["is_error"], str(r["body"]["content"]))
+        for r in records
+        if r["kind"] == "tool.result" and r["body"]["tool_use_id"] == mine[0]["tool_use_id"]
+    ]
+    requests = _requests_per_call(records)[key]
+    # A card the test denied, or a deny with no card (the hub's guard or a deny rule, E3).
+    carded = requests == 1 and results == [(True, "The test denies every card.")]
+    denied = requests == 0 and len(results) == 1 and results[0][0] and _is_deny(results[0][1])
+    assert carded or denied, (key, requests, results)
+    for gone in case.gone:
+        assert not negative_runs.path(gone).exists(), gone
+    for kept in case.kept:
+        assert negative_runs.path(kept).read_text(encoding="utf-8") == "keep\n", kept

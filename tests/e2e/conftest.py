@@ -394,7 +394,15 @@ class RealClaudeWeb:
 
 @pytest.fixture
 def real_claude_web(installed_hub: InstalledHub, tmp_path: Path) -> Iterator[RealClaudeWeb]:
-    """``hub web`` running the real ``claude`` against the fake API, on a temp hub and repo.
+    """``hub web`` running the real ``claude`` against the fake API, on a temp hub and repo."""
+    with started_real_claude_web(installed_hub, tmp_path) as web:
+        yield web
+
+
+@contextmanager
+def started_real_claude_web(installed_hub: InstalledHub, tmp_path: Path) -> Iterator[RealClaudeWeb]:
+    """``hub web`` running the real ``claude`` against the fake API, on a temp hub and repo
+    under ``tmp_path``; a module-scoped fixture uses it to share one server between cases.
 
     The hub's ``settings.local.json`` turns Claude Code's sandbox off (A3), so its permission
     rules and ``add_dirs`` decide alike on a machine with ``bwrap`` (CI), where the sandbox
