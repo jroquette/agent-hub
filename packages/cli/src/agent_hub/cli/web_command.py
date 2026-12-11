@@ -132,12 +132,19 @@ def write_redirect_file(url: str) -> Path:
     return Path(name)
 
 
-def _startup_lines(bound: str, url: str, port: int) -> list[str]:
-    """The URL line, then the bound address when it is not 127.0.0.1."""
-    if bound == LOOPBACK:
-        return [f"agent-hub at {url}"]
-    shown = f"[{bound}]" if ":" in bound else bound
-    return [f"agent-hub at {url}", f"listening on {shown}:{port}"]
+def _startup_lines(bound: str, url: str, port: int, *, token_file: bool) -> list[str]:
+    """The URL line, the bound address when it is not 127.0.0.1, then, when this run minted
+    its token (no ``--token-file``), that tabs opened with the last one need this URL (A3)."""
+    lines = [f"agent-hub at {url}"]
+    if bound != LOOPBACK:
+        shown = f"[{bound}]" if ":" in bound else bound
+        lines.append(f"listening on {shown}:{port}")
+    # The container's plain URL has no token, so it stays the same from one run to the next.
+    if not token_file and "/?token=" in url:
+        lines.append(
+            "Open tabs from an earlier run need this new address (use --token-file to keep one)."
+        )
+    return lines
 
 
 def _limit_bound(name: str, attribute: str) -> int:
@@ -332,7 +339,7 @@ def web(
         sock.close()
         fail(f"error: {error}")
     url = startup_url(bound, port, settings.session_token)
-    for line in _startup_lines(bound, url, port):
+    for line in _startup_lines(bound, url, port, token_file=token_file is not None):
         typer.echo(line)
     configure_logging()
     redirect = write_redirect_file(url) if open_browser else None

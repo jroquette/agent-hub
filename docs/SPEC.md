@@ -732,8 +732,12 @@ in [design/agent-sessions.md](design/agent-sessions.md)):
   sessions; at the limit a new one ends the one idle the longest (a message reopens it in place), so only sessions
   busy or waiting for you refuse one, and the refusal lists them (AGH-263, AGH-906); an idle one with nothing open
   ends after 30 minutes; every limit is a `hub web` option with an
-  `AGENT_HUB_*` variable. Each `claude` child ends with `hub web` (within 5 s); a
-  session left open by a crash is marked ended at the next start, and Resume picks it up.
+  `AGENT_HUB_*` variable. Each `claude` child ends with `hub web` (within 5 s). When `hub web` starts again, after a
+  clean stop or a crash, a local session that was busy or waiting for the owner when it went down reopens in place on
+  its own, with a message from `hub web` that says when it went down and what was lost (the running command, or the
+  question to ask again); every request left open is denied `by: server`. At most `--sessions-max` reopen, waiting
+  ones first; an idle session stays ended (a message reopens it), and one that cannot reopen stays ended with an error
+  that says why ([ADR 0071](adr/0071-sessions-reopen-after-hub-web-restart.md)).
 - **Log and stream.** Each session's log (gap-free `seq`) is streamed over SSE with `Last-Event-ID` replay; text
   deltas live only in memory. A session `hub web` drives links to the hook-observed Session by Claude's session id
   ("Open chat"), and its live tile shows `waiting` while a permission request is open.
@@ -745,7 +749,10 @@ in [design/agent-sessions.md](design/agent-sessions.md)):
 - **Data.** Only these sessions' conversations are stored, in the `hub web` database, redacted before storage, kept
   30 days after the session ends (or deleted at once); the owner's live view is not redacted, a reload shows the
   stored copy. No server log line holds conversation text. Cloud sessions are link-out guidance through the CLI
-  (`claude --cloud`, `--teleport`); the platform never calls claude.ai itself.
+  (`claude --cloud`, `--teleport`); the platform never calls claude.ai itself. The log also keeps what a restart
+  needs ([ADR 0071](adr/0071-sessions-reopen-after-hub-web-restart.md)): the `close` body's `before` (`waiting`,
+  `busy` or `idle`), the `permission.decision` that denies a request left open `by: server`, and the
+  `user.message` `by: server` that reopens a session.
 
 **Sessions and chat (AGH-234, [ADR 0033](adr/0033-sessions-and-chat-interaction-model.md)).** One Sessions screen
 replaces Live sessions and the separate list of driven sessions (design in

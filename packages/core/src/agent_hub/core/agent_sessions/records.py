@@ -158,6 +158,19 @@ class SettingsBody(RecordBody):
     ultracode: bool | None = None
 
 
+type Before = Literal["waiting", "busy", "idle"]
+"""What a session was doing just before it ended: ``waiting`` on a request, ``busy`` in a
+turn, ``idle``."""
+
+
+class CloseBody(RecordBody):
+    """``close``: why the session ended, and what it was doing just before (``waiting`` on a
+    request, ``busy`` in a turn, ``idle``); ``before`` is left out when unknown."""
+
+    reason: str
+    before: Before | None = None
+
+
 class LogTruncatedBody(RecordBody):
     """``log.truncated``: the log reached a cap (E12) and the session ends ``log_full``."""
 

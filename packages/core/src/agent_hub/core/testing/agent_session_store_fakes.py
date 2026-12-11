@@ -1,5 +1,7 @@
 """``InMemoryAgentSessionStore``: the ``AgentSessionStore`` port over dictionaries."""
 
+import bisect
+import itertools
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Unpack
@@ -64,6 +66,7 @@ class InMemoryAgentSessionStore:
         *,
         project: str | None = None,
         status: AgentSessionStatus | None = None,
+        statuses: Collection[AgentSessionStatus] | None = None,
         kind: AgentSessionKind | None = None,
         wrote: str | None = None,
         limit: int = 200,
@@ -74,6 +77,7 @@ class InMemoryAgentSessionStore:
             for session in self._sessions.values()
             if (project is None or session.project == project)
             and (status is None or session.status == status)
+            and (statuses is None or session.status in statuses)
             and (kind is None or session.kind == kind)
             and (wrote is None or self._wrote(session.id, wrote))
         ]
@@ -94,14 +98,17 @@ class InMemoryAgentSessionStore:
         limit: int = 200,
         kinds: Collection[RecordKind] | None = None,
     ) -> tuple[LogRecord, ...]:
-        """Records after ``after``, in ``seq`` order (of ``kinds`` only, when given)."""
+        """Records with ``seq`` above ``after``, in ``seq`` order (of ``kinds`` only, when
+        given); the first one is found by bisection, as the log is kept in ``seq`` order."""
         self.get(agent_session_id)
-        later = [
-            record
-            for record in self._records[agent_session_id]
-            if record.seq > after and (kinds is None or record.kind in kinds)
-        ]
-        return tuple(later[:limit])
+        log = self._records[agent_session_id]
+        start = bisect.bisect_right(log, after, key=lambda record: record.seq)
+        later = (
+            log[index]
+            for index in range(start, len(log))
+            if kinds is None or log[index].kind in kinds
+        )
+        return tuple(itertools.islice(later, max(limit, 0)))
 
     def link_of(self, project: str, claude_session_id: str) -> str | None:
         """The newest session of ``project`` driving that Claude session."""

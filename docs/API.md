@@ -741,6 +741,13 @@ routes still never call Linear.
   `user.message`, `permission.decision`, `interrupt`, `settings`, `close`, `log.truncated`, `cloud.start`,
   `cloud.followup`; `by` is `web`, `timeout`, `closed`, `driver` or `server`. Stored text is redacted (the event store's rule
   set); a request's live frame and `GET /{id}`'s open request carry the raw summary (at most 4 KiB).
+- **Restarts** ([ADR 0071](adr/0071-sessions-reopen-after-hub-web-restart.md)). A `close` record's body is
+  `{reason, before?}`; when `hub web` stops, `before` says what the session was doing (`waiting`, `busy` or `idle`).
+  After a crash, each session to reopen gets that `close` too (`by: server`, `reason: server_stopped`, `before`
+  `waiting` or `busy`, dated at its log's last record) at the next start, before its row is ended. A request still open when `hub web` went down gets a `permission.decision` `by: server`, `decision: deny`,
+  `message: "hub web went down"`. A session reopened at the next start gets one `user.message` `by: server`, the
+  message from `hub web` (not the owner's), and one that cannot reopen gets an `error` record
+  `{message: "hub web could not reopen this session: <why>"}`.
 
 **Stream.** `GET /{id}/stream` sends `retry: 3000`, then the stored records after the resume position, the deltas
 the ring still holds, then live frames:
@@ -1282,7 +1289,8 @@ is missing.
 url-safe token of at most 128 characters; else exit 2) instead of minting one, and names the cookie
 `agent_hub_<12 hex>` after the file's real path, never after the token. Every server given the same file accepts the
 same cookie, also after a restart: the playground gives one file to its conductor (7420) and its live API (7421). It
-is refused in the container. Without it, the cookie stays `agent_hub_<port>`.
+is refused in the container. Without it, the cookie stays `agent_hub_<port>`, and `hub web` prints at start that
+open tabs from an earlier run need the new address (use `--token-file` to keep one).
 
 The owner's writes, which write hub files, reach the network or run the CLI in a hub, the four workflow
 run commands and a workflow gate's decision,

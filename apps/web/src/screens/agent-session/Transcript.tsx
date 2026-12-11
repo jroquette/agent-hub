@@ -325,6 +325,15 @@ function EntryBody({ entry, request, onAnswerPermission, screenshotUrls }: Entry
           {entry.workspace && <StartWorkspace workspace={entry.workspace} />}
         </>
       );
+    case "hub":
+      // A note from hub web, not one of your messages (AC-14).
+      return (
+        <p className="as-notice as-notice-info">
+          <Icon name="server" size="sm" />
+          <strong>From hub web:</strong>
+          <span>{entry.text}</span>
+        </p>
+      );
   }
 }
 

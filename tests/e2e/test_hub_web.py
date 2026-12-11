@@ -10,6 +10,7 @@ import json
 import os
 import queue
 import re
+import selectors
 import signal
 import socket
 import sqlite3
@@ -27,10 +28,10 @@ import httpx
 import pytest
 
 from agent_hub.claude_sessions.process_tree import alive
-from agent_hub.claude_sessions.testing.scenarios import Scenario, held_turn
+from agent_hub.claude_sessions.testing.scenarios import Scenario, held_turn, simple_turn
 from agent_hub.core.testing.builders import an_event, events_to_jsonl
 from agent_hub.core.testing.hook_inputs import a_hook_input
-from tests.e2e.conftest import InstalledHub, RunningWeb, StubClaude
+from tests.e2e.conftest import InstalledHub, RunningWeb, StubClaude, free_loopback_port
 
 REQUEST_SECONDS = 10
 
@@ -273,6 +274,138 @@ def test_leaves_no_child_when_sigterm_or_ctrl_c_with_two_sessions_agent_session_
     assert (len(sessions), len(children), len(tools)) == (2, 2, 2)
     assert left == [], f"still running {SHUTDOWN_SECONDS} s after the signal: {left}"
     assert _stored_endings(hub_web.db_path) == [("ended", "server_stopped")] * 2
+
+
+# AGH-907 (AC-13, E7): a session busy when hub web was killed reopens at the next start.
+
+IDLE_PROMPT = "Say hello."
+REOPEN_SECONDS = 20.0
+
+
+def _idle(client: httpx.Client, workdir_id: str) -> str:
+    created = client.post(
+        AGENT_SESSIONS, json={"project": "demo", "workdir_id": workdir_id, "prompt": IDLE_PROMPT}
+    )
+    assert created.status_code == 201, created.text
+    session_id: str = created.json()["id"]
+    deadline = time.monotonic() + REQUEST_SECONDS
+    while client.get(f"{AGENT_SESSIONS}/{session_id}").json()["status"] != "idle":
+        assert time.monotonic() < deadline, "the session never finished its turn"
+        time.sleep(0.05)
+    return session_id
+
+
+def _plant_conversation(web: RunningWeb, workdir: Path, conversation: str) -> None:
+    """The CLI's session file for ``conversation`` in ``workdir``, as the real ``claude`` leaves
+    it: the stub writes none, and a session reopens only on a conversation Claude lists."""
+    config = Path(web.env.get("CLAUDE_CONFIG_DIR") or Path(web.env["HOME"]) / ".claude")
+    folder = config / "projects" / re.sub(r"[^a-zA-Z0-9]", "-", os.path.realpath(workdir))
+    folder.mkdir(parents=True, exist_ok=True)
+    line = {
+        "type": "user",
+        "sessionId": conversation,
+        "cwd": os.path.realpath(workdir),
+        "timestamp": datetime.now(UTC).isoformat(),
+        "message": {"role": "user", "content": HELD_PROMPT},
+    }
+    (folder / f"{conversation}.jsonl").write_text(json.dumps(line) + "\n", encoding="utf-8")
+
+
+def _first_line_within(process: subprocess.Popen[str], seconds: float) -> str:
+    assert process.stdout is not None
+    with selectors.DefaultSelector() as selector:
+        selector.register(process.stdout, selectors.EVENT_READ)
+        if not selector.select(timeout=seconds):
+            return ""
+    return process.stdout.readline()
+
+
+@contextmanager
+def _started_again(
+    web: RunningWeb, installed_hub: InstalledHub, root: Path
+) -> Iterator[RunningWeb]:
+    """``hub web`` started again as the ``hub_web`` fixture starts it, on the same ``--db``;
+    stopped with SIGINT, killed past the wait, and reaped."""
+    port = free_loopback_port()
+    command = [str(installed_hub.executable), "web", "--port", str(port)]
+    command += ["--db", str(web.db_path)]
+    with (root / "web-again.log").open("w", encoding="utf-8") as log:
+        process = subprocess.Popen(
+            command, cwd=root, env=dict(web.env), stdout=subprocess.PIPE, stderr=log, text=True
+        )
+        try:
+            line = _first_line_within(process, REOPEN_SECONDS)
+            assert line, (root / "web-again.log").read_text(encoding="utf-8")
+            yield RunningWeb(
+                url=f"http://127.0.0.1:{port}",
+                port=port,
+                first_line=line,
+                db_path=web.db_path,
+                env=web.env,
+                process=process,
+            )
+        finally:
+            if process.poll() is None:
+                process.send_signal(signal.SIGINT)
+            try:
+                process.wait(timeout=SHUTDOWN_SECONDS)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
+def _server_messages(client: httpx.Client, session_id: str) -> list[str]:
+    events = client.get(f"{AGENT_SESSIONS}/{session_id}/events", params={"limit": 500})
+    assert events.status_code == 200, events.text
+    return [
+        str(record["body"].get("text"))
+        for record in events.json()["items"]
+        if record["kind"] == "user.message" and record["by"] == "server"
+    ]
+
+
+def _kill_stubs(stub_claude: StubClaude) -> None:
+    """The stubs a killed hub web left behind; they exit on their own once stdin closes."""
+    for record in stub_claude.records():
+        if record.event == "spawn" and alive(record.pid):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(record.pid, signal.SIGKILL)
+
+
+def test_reopen_after_crash_when_hub_web_killed(
+    hub_web: RunningWeb,
+    *,
+    stub_claude: StubClaude,
+    installed_hub: InstalledHub,
+    tmp_path: Path,
+) -> None:
+    stub_claude.play(Scenario(turns=[simple_turn()], replies={HELD_PROMPT: held_turn()}))
+    try:
+        with _signed_in(hub_web) as client:
+            workdir_id = _hub_workdir(client, installed_hub, tmp_path)
+            busy = _running(client, workdir_id)
+            idle = _idle(client, workdir_id)
+            # Both conversations are there to resume: only what each was doing decides.
+            for session_id in (busy, idle):
+                view = client.get(f"{AGENT_SESSIONS}/{session_id}").json()
+                _plant_conversation(hub_web, tmp_path / "demo-hub", view["claude_session_id"])
+
+        hub_web.process.kill()
+        hub_web.process.wait(timeout=SHUTDOWN_SECONDS)
+
+        with _started_again(hub_web, installed_hub, tmp_path) as again, _signed_in(again) as client:
+            deadline = time.monotonic() + REOPEN_SECONDS
+            while not (sent := _server_messages(client, busy)):
+                assert time.monotonic() < deadline, "the busy session never reopened"
+                time.sleep(0.05)
+            reopened = client.get(f"{AGENT_SESSIONS}/{busy}").json()
+            stayed = client.get(f"{AGENT_SESSIONS}/{idle}").json()
+    finally:
+        _kill_stubs(stub_claude)
+
+    assert (reopened["id"], reopened["status"] in {"running", "idle"}) == (busy, True)
+    assert [text.startswith("hub web went down at ") for text in sent] == [True]
+    assert stayed["status"] == "ended"
 
 
 UPGRADE = (

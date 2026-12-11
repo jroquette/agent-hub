@@ -20,6 +20,7 @@ from agent_hub.core.testing.hook_inputs import a_hook_input, an_envelope
 from agent_hub.storage.event_store import open_event_store
 
 TOKEN_URL = re.compile(r"agent-hub at http://(?P<host>[^/]+)/\?token=(?P<token>[A-Za-z0-9_-]{43,})")
+NEW_ADDRESS = "Open tabs from an earlier run need this new address (use --token-file to keep one)."
 
 
 def _web(args: list[str], env: Mapping[str, str | None] | None = None) -> Result:
@@ -107,9 +108,10 @@ def test_binds_other_loopback_address_when_host_is_loopback(
 
     assert result.exit_code == 0, result.output
     assert served.address == ("127.0.0.2", port)
-    url_line, listening = result.stdout.splitlines()
+    url_line, listening, new_address = result.stdout.splitlines()
     assert _token_of(url_line, f"127.0.0.1:{port}")
     assert listening == f"listening on 127.0.0.2:{port}"
+    assert new_address == NEW_ADDRESS
 
 
 def _bindable(host: str) -> bool:
@@ -144,7 +146,7 @@ def test_binds_loopback_when_host_is_localhost(served: ServedApp, tmp_path: Path
 
     assert result.exit_code == 0, result.output
     assert served.address == ("127.0.0.1", port)
-    assert _token_of(result.stdout.rstrip("\n"), f"127.0.0.1:{port}")
+    assert _minted_token(result.stdout, f"127.0.0.1:{port}")
 
 
 def test_binds_every_address_and_prints_it_when_in_container(
@@ -223,7 +225,7 @@ def test_prints_url_and_serves_on_loopback_when_started(served: ServedApp, tmp_p
     result = _web(["--port", str(port), "--db", str(db_path)])
 
     assert result.exit_code == 0, result.output
-    assert _token_of(result.stdout.rstrip("\n"), f"127.0.0.1:{port}")
+    assert _minted_token(result.stdout, f"127.0.0.1:{port}")
     assert served.address == ("127.0.0.1", port)
     assert served.app is not None
     settings = served.app.state.settings
@@ -236,6 +238,13 @@ def _token_of(line: str, host: str) -> str:
     assert matched is not None, line
     assert matched["host"] == host
     return matched["token"]
+
+
+def _minted_token(stdout: str, host: str) -> str:
+    """The token of a run without ``--token-file``: the URL line, then the new-address line (A3)."""
+    url_line, *rest = stdout.splitlines()
+    assert rest == [NEW_ADDRESS], stdout
+    return _token_of(url_line, host)
 
 
 def _scratch_env(tmp_path: Path) -> dict[str, str | None]:
@@ -255,7 +264,7 @@ def test_uses_default_port_when_no_port_given(served: ServedApp, tmp_path: Path)
     if result.stderr:
         assert (result.stdout, result.stderr) == ("", "error: port 7420 is in use\n")
     else:
-        assert _token_of(result.stdout.rstrip("\n"), "127.0.0.1:7420")
+        assert _minted_token(result.stdout, "127.0.0.1:7420")
 
 
 def test_resolves_database_and_registry_like_collect_when_no_path_given(
@@ -386,7 +395,7 @@ def test_prints_token_url_when_started(served: ServedApp, tmp_path: Path) -> Non
     result = _web(["--port", str(port)], env=_scratch_env(tmp_path))
 
     assert result.exit_code == 0, result.output
-    token = _token_of(result.stdout.rstrip("\n"), f"127.0.0.1:{port}")
+    token = _minted_token(result.stdout, f"127.0.0.1:{port}")
     assert served.app is not None
     settings = served.app.state.settings
     assert settings.session_token == token
@@ -398,7 +407,7 @@ def test_mints_new_token_when_started_twice(served: ServedApp, tmp_path: Path) -
     first = _web(["--port", str(port)], env=_scratch_env(tmp_path))
     second = _web(["--port", str(port)], env=_scratch_env(tmp_path))
 
-    tokens = {_token_of(r.stdout.rstrip("\n"), f"127.0.0.1:{port}") for r in (first, second)}
+    tokens = {_minted_token(r.stdout, f"127.0.0.1:{port}") for r in (first, second)}
 
     assert len(tokens) == 2
 
@@ -410,7 +419,7 @@ def test_writes_token_to_no_file_and_no_log_when_started(
     caplog.set_level(logging.DEBUG)
 
     result = _web(["--port", str(port)], env=_scratch_env(tmp_path))
-    token = _token_of(result.stdout.rstrip("\n"), f"127.0.0.1:{port}")
+    token = _minted_token(result.stdout, f"127.0.0.1:{port}")
     assert served.app is not None
     with TestClient(
         served.app, base_url=f"http://127.0.0.1:{port}", follow_redirects=False
@@ -614,7 +623,7 @@ def test_opens_private_redirect_file_without_token_in_argv_when_open_given(
     result = _web(["--port", str(port), "--open"], env=_scratch_env(tmp_path))
 
     assert result.exit_code == 0, result.output
-    token = _token_of(result.stdout.rstrip("\n"), f"127.0.0.1:{port}")
+    token = _minted_token(result.stdout, f"127.0.0.1:{port}")
     url = f"http://127.0.0.1:{port}/?token={token}"
     [(target, mode, page)] = opened
     assert target.startswith("file:///")

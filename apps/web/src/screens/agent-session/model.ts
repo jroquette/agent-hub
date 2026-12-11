@@ -196,7 +196,9 @@ export type TranscriptEntry =
       text: string;
       /** On "Session started": what `hub web` passed to Claude, when anything (ADR 0070). */
       workspace?: StartWorkspaceView;
-    };
+    }
+  /** A message hub web itself sent the session (a `user.message` by `server`), not the owner. */
+  | { kind: "hub"; key: string; seq: number; at: string; text: string };
 
 /** The init record's `workspace` (ADR 0070, A6.3): the extra folders and the hub's allow rules
  * passed to the session, and why a settings file passed none. */
@@ -1140,11 +1142,18 @@ function applyRecord(state: TranscriptState, record: LogRecord): TranscriptState
   switch (record.kind) {
     case "user.message": {
       const text = str(body, "text") ?? "";
-      const sending = withoutEcho(s.sending, record.seq, text);
       // Core refuses a send while an interrupt awaits its result, so a message after an
       // interrupt means that interrupt cut no turn short (it landed on an idle session).
       // A message on an idle session starts a turn, as on the server.
       const status = s.status === "idle" ? "running" : s.status;
+      if (record.by === "server") {
+        // hub web's own message to a reopened session (AC-14): never the echo of a send.
+        return push(
+          { ...s, status, turnOpen: true, interrupted: false },
+          { kind: "hub", key: `h-${String(record.seq)}`, seq: record.seq, at: record.at, text },
+        );
+      }
+      const sending = withoutEcho(s.sending, record.seq, text);
       return push(
         { ...s, sending, status, turnOpen: true, interrupted: false },
         {
