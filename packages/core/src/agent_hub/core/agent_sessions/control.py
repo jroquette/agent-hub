@@ -121,11 +121,19 @@ from agent_hub.core.agent_sessions.errors import (
     UnknownPermissionError,
     UnknownResumeError,
 )
+from agent_hub.core.agent_sessions.hub_allow_rules import AllowRules, BoundedRead, hub_allow_rules
 from agent_hub.core.agent_sessions.limits import SessionLimits
 from agent_hub.core.agent_sessions.links import AgentSessionLink, ObservedSessionLookup
 from agent_hub.core.agent_sessions.live_session import LiveSession, OpenRequest
 from agent_hub.core.agent_sessions.log_caps import Full, LogBudget, Truncated
 from agent_hub.core.agent_sessions.message_file import decode_message_file
+from agent_hub.core.agent_sessions.permission_input import (
+    card_input,
+    clip_reason,
+    is_guard_ask,
+    stored_card_input,
+    stored_reason,
+)
 from agent_hub.core.agent_sessions.permission_policy import (
     closed_answer,
     deadline,
@@ -190,6 +198,7 @@ from agent_hub.core.agent_sessions.session_state import (
 )
 from agent_hub.core.agent_sessions.store import AgentSessionFields, AgentSessionStore
 from agent_hub.core.agent_sessions.workdirs import ResolvedWorkdir, WorkdirListing
+from agent_hub.core.agent_sessions.workspace import session_add_dirs
 from agent_hub.core.readmodels.read_ports import EntityNotFoundError
 from agent_hub.core.scenarios.credentials import NO_CREDENTIALS, CredentialNames
 from agent_hub.core.scenarios.investigation import ToolPolicy
@@ -271,6 +280,9 @@ def _sum_usage(total: TokenUsage | None, more: TokenUsage | None) -> TokenUsage 
         cache_read=total.cache_read + more.cache_read,
         cache_write=total.cache_write + more.cache_write,
     )
+
+
+_NO_RULES: Final = AllowRules(rules=(), problems=())
 
 
 def _event_body(event: DriverEvent) -> dict[str, JsonValue]:
@@ -450,7 +462,11 @@ class AgentSessionControl:
     ``hidden_environment(project)`` names the credentials the project's hub declares, which no
     session's environment keeps (AM-13; read off the loop, none when not given; its error
     refuses the start); ``restriction_of(session)`` rebuilds the restriction of a session
-    reopened after this server forgot it (E-13; its error refuses the reopen).
+    reopened after this server forgot it (E-13; its error refuses the reopen); ``temp_dir`` is
+    ``hub web``'s own temp folder, one of the workspace folders an unrestricted session with
+    every tool reads (ADR 0070); ``hub_settings`` reads the hub's settings files within bounds
+    (``HubFileReader.read_skill_file``), whose allow rules such a session gets (none when not
+    given).
     """
 
     def __init__(  # noqa: PLR0913 -- the use case's ports and settings, all injected
@@ -469,6 +485,8 @@ class AgentSessionControl:
         repo_changes: RepoChangesReader | None = None,
         hidden_environment: Callable[[str], CredentialNames] | None = None,
         restriction_of: Callable[[AgentSession], SessionRestriction | None] | None = None,
+        temp_dir: str | None = None,
+        hub_settings: BoundedRead | None = None,
     ) -> None:
         self._driver = driver
         self._store = store
@@ -483,6 +501,8 @@ class AgentSessionControl:
         self._repo_changes = repo_changes
         self._hidden_environment = hidden_environment
         self._restriction_of = restriction_of
+        self._temp_dir = temp_dir
+        self._hub_settings = hub_settings
         # The restriction of each session started with one, kept for its reopening.
         self._restrictions: dict[str, SessionRestriction] = {}
         # Sessions read after a restart: linked to a run but not rebuilt, or known to be free.
@@ -885,9 +905,17 @@ class AgentSessionControl:
         )
         async with self._admission:
             await self._check_can_start()
-            resolved = (await self._listing(request.project)).resolve(request.workdir_id)
+            listing = await self._listing(request.project)
+            resolved = listing.resolve(request.workdir_id)
             past = await self._resumed(request, resolved.path)
             hidden = await self._hidden(request.project)
+            folders, allowed = await self._workspace(
+                listing,
+                resolved.path,
+                restriction=restriction,
+                tool_access=tool_access,
+                given=add_dirs,
+            )
             minted = (
                 None if request.resume_session_id is not None else self._new_claude_session_id()
             )
@@ -931,9 +959,10 @@ class AgentSessionControl:
                 tool_policy=None if restriction is None else restriction.tool_policy,
                 system_prompt=None if restriction is None else restriction.system_prompt,
                 tool_access=tool_access,
-                add_dirs=add_dirs,
+                add_dirs=folders,
+                allowed_rules=allowed.rules,
             )
-            live = await self._start(session, spec, state)
+            live = await self._start(session, spec, state, problems=allowed.problems)
             try:
                 await self._begin(live, prompt, images, files=files)
             except Exception:
@@ -1410,7 +1439,12 @@ class AgentSessionControl:
         raise UnknownResumeError(wanted)
 
     async def _start(
-        self, session: AgentSession, spec: StartSpec, state: SessionState
+        self,
+        session: AgentSession,
+        spec: StartSpec,
+        state: SessionState,
+        *,
+        problems: tuple[str, ...] = (),
     ) -> LiveSession:
         try:
             handle = await self._driver.start(spec)
@@ -1427,7 +1461,16 @@ class AgentSessionControl:
             )
             raise
         live = LiveSession(
-            session=session, handle=handle, state=state, limits=self._limits, cwd=spec.cwd
+            session=session,
+            handle=handle,
+            state=state,
+            limits=self._limits,
+            cwd=spec.cwd,
+            workspace={
+                "add_dirs": list(spec.add_dirs),
+                "allow_rules": list(spec.allowed_rules),
+                "problems": list(problems),
+            },
         )
         if state.status == AgentSessionStatus.IDLE:
             live.idle_since = session.created_at
@@ -1493,7 +1536,8 @@ class AgentSessionControl:
             if not ended or stored.kind != "local" or claude_session_id is None:
                 return None
             await self._check_can_start()
-            resolved = (await self._listing(session.project)).resolve(session.workdir_id)
+            listing = await self._listing(session.project)
+            resolved = listing.resolve(session.workdir_id)
             listed = await self._driver.list_resumable(resolved.path)
             if all(past.session_id != claude_session_id for past in listed):
                 return None
@@ -1513,6 +1557,10 @@ class AgentSessionControl:
             # Any restriction that cannot be told or rebuilt refuses the reopen (fail closed,
             # E-13), a project no registered hub names included.
             kept = await self._restriction(session)
+            # A read-only session stays read-only once reopened.
+            folders, allowed = await self._workspace(
+                listing, resolved.path, restriction=kept, tool_access=stored.tool_access
+            )
             reopened = await asyncio.to_thread(lambda: self._store.update(session.id, **fields))
             spec = StartSpec(
                 cwd=resolved.path,
@@ -1527,10 +1575,11 @@ class AgentSessionControl:
                 hidden_environment=hidden,
                 tool_policy=None if kept is None else kept.tool_policy,
                 system_prompt=None if kept is None else kept.system_prompt,
-                # A read-only session stays read-only once reopened.
                 tool_access=reopened.tool_access,
+                add_dirs=folders,
+                allowed_rules=allowed.rules,
             )
-            live = await self._start(reopened, spec, state)
+            live = await self._start(reopened, spec, state, problems=allowed.problems)
             if message is None:
                 live.idle_since = now
             live.budget = budget
@@ -1540,6 +1589,28 @@ class AgentSessionControl:
                 await self._fail_start(live)
                 raise
             return live
+
+    async def _workspace(
+        self,
+        listing: WorkdirListing,
+        cwd: str,
+        *,
+        restriction: SessionRestriction | None,
+        tool_access: ToolAccess,
+        given: tuple[str, ...] = (),
+    ) -> tuple[tuple[str, ...], AllowRules]:
+        """The folders a session reads besides its cwd and the hub's allow rules it gets (ADR
+        0070, Q2): ``given``, the workspace folders and the rules (read off the loop) for one
+        with no restriction and every tool; ``given`` alone and no rule for an investigation or
+        a read-only discovery."""
+        if restriction is not None or tool_access != "all":
+            return given, _NO_RULES
+        folders = session_add_dirs(listing, cwd, temp_dir=self._temp_dir, given=given)
+        read = self._hub_settings
+        hub = next((entry.path for entry in listing.entries if entry.workdir.kind == "hub"), None)
+        if read is None or hub is None:
+            return folders, _NO_RULES
+        return folders, await asyncio.to_thread(hub_allow_rules, hub, read)
 
     def _log_of(self, agent_session_id: str) -> tuple[LogBudget, SessionDigest]:
         """The log budget of a session that already holds records (it goes on, not anew), and
@@ -1606,15 +1677,18 @@ class AgentSessionControl:
         *,
         by: RecordBy,
         reserved: bool = False,
+        stored: dict[str, JsonValue] | None = None,
     ) -> int | None:
         """Store the redacted copy of a record and publish the raw one; its ``seq``, or None
-        when the log is full (the session then ends ``log_full``)."""
+        when the log is full (the session then ends ``log_full``). ``stored`` is the body the
+        stored copy is redacted from, when it is not ``body``."""
         reserved = reserved or live.ended or kind in _RESERVED_KINDS
         async with live.emit_lock:
             now = self._clock()
             raw = LogRecord(seq=live.last_seq + 1, at=now, kind=kind, by=by, body=body)
+            source = raw if stored is None else raw.model_copy(update={"body": stored})
             admission = live.budget.admit(
-                record_text.redacted(raw, self._limits), reserved=reserved
+                record_text.redacted(source, self._limits), reserved=reserved
             )
             if not isinstance(admission, Full):
                 try:
@@ -1855,7 +1929,8 @@ class AgentSessionControl:
                 live.idle_since = self._clock()
 
     async def _on_init(self, live: LiveSession, event: InitEvent) -> None:
-        await self._emit(live, "init", _event_body(event), by="driver")
+        body = _event_body(event) | {"workspace": live.workspace}
+        await self._emit(live, "init", body, by="driver")
         fields: AgentSessionFields = {"claude_session_id": event.session_id}
         if event.model is not None:
             fields["model"] = event.model
@@ -1863,19 +1938,26 @@ class AgentSessionControl:
             await self._sync(live, fields)
 
     async def _on_permission(self, live: LiveSession, request: PermissionRequest) -> None:
-        # Only the suggestions "Always allow" may apply reach the records and the browser (A11).
-        offered = offered_suggestions(request.suggestions)
+        # Only the suggestions "Always allow" may apply reach the records and the browser (A11);
+        # a guard ask offers none, so only Allow once and Deny (ADR 0070, "The guard card").
+        guard = is_guard_ask(request.reason)
+        offered = () if guard else offered_suggestions(request.suggestions)
         if offered != request.suggestions:
             request = request.model_copy(update={"suggestions": offered})
         now = self._clock()
         limit = self._limits.summary_bytes
+        if guard:
+            shown = card_input(request.tool, request.input)
+        else:
+            shown = None if request.request_kind == "tool" else request.input
         view = OpenPermission(
             request_id=request.request_id,
             tool=request.tool,
             request_kind=request.request_kind,
             summary=record_text.summary(request.tool, request.input, limit=limit),
-            input=None if request.request_kind == "tool" else request.input,
+            input=shown,
             suggestions=request.suggestions,
+            reason=clip_reason(request.reason, limit),
             asked_at=now,
             deadline_at=deadline(now, self._limits),
         )
@@ -1890,8 +1972,14 @@ class AgentSessionControl:
             summary=view.summary,
             input=view.input,
             suggestions=view.suggestions,
+            reason=view.reason,
         ).as_body()
-        await self._emit(live, "permission.request", body, by="driver")
+        # The stored copy's reason and card are cut from the redacted text, never redacted after
+        # the cut: a cut inside a secret would leave a part of it no rule recognises (record_text).
+        stored = body | {"reason": stored_reason(request.reason, limit)}
+        if guard:
+            stored |= {"input": stored_card_input(request.tool, request.input)}
+        await self._emit(live, "permission.request", body, by="driver", stored=stored)
         await self._sync(live)
 
     async def _on_result(self, live: LiveSession, result: TurnResult) -> None:

@@ -1,5 +1,6 @@
 """Shared e2e fixtures: e2e tests run real tools as subprocesses, from the repo root by default."""
 
+import json
 import os
 import selectors
 import shutil
@@ -10,11 +11,21 @@ import sys
 import textwrap
 import tomllib
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+import httpx
 import pytest
 
+from agent_hub.claude_sessions.testing.fake_anthropic import (
+    CLEARED_VARIABLES,
+    FakeAnthropic,
+    Script,
+    Turn,
+    bundled_claude,
+    real_claude_env,
+)
 from agent_hub.claude_sessions.testing.scenarios import (
     RECORD_ENV,
     SCENARIO_ENV,
@@ -235,6 +246,20 @@ def hub_web(
 
     Stopped with SIGINT after the test, as Ctrl+C stops it; its log goes to a file.
     """
+    with _web_process(installed_hub, tmp_path, web_extra_env) as web:
+        yield web
+
+
+@contextmanager
+def _web_process(
+    installed_hub: InstalledHub,
+    tmp_path: Path,
+    extra: Mapping[str, str],
+    *,
+    dropped: Sequence[str] = (),
+) -> Iterator[RunningWeb]:
+    """``hub web`` on a free port, HOME and XDG under ``tmp_path``, plus ``extra`` and without
+    the ``dropped`` names; stopped with SIGINT, then killed, however the caller ends."""
     port = free_loopback_port()
     db_path = tmp_path / "data" / "web.db"
     env = {
@@ -244,8 +269,10 @@ def hub_web(
         "XDG_CONFIG_HOME": str(tmp_path / "xdg-config"),
         # hub web imports the hook spool of this folder at start: never the caller's.
         "XDG_STATE_HOME": str(tmp_path / "xdg-state"),
-        **web_extra_env,
+        **extra,
     }
+    for name in dropped:
+        env.pop(name, None)
     command = [str(installed_hub.executable), "web", "--port", str(port), "--db", str(db_path)]
     with (tmp_path / "web.log").open("w", encoding="utf-8") as log:
         process = subprocess.Popen(
@@ -306,3 +333,141 @@ def stub_claude(tmp_path: Path) -> StubClaude:
         RECORD_ENV: str(record_path),
     }
     return StubClaude(bin_dir, scenario_path, record_path, env)
+
+
+# How long a real ``claude`` turn against the fake API may take, hooks included.
+REAL_CLAUDE_TURN_SECONDS = 90
+REAL_CLAUDE_PROJECT = "demo"
+REAL_CLAUDE_HUB_FLAGS = (
+    "--repos",
+    "acme/demo-api",
+    "--hub-repo",
+    "acme/demo-hub",
+    "--tracker",
+    "linear:DEM",
+    "--branch-prefix",
+    "jdoe/",
+    "--author-name",
+    "Jane Doe",
+    "--author-email",
+    "jane@example.com",
+)
+
+
+@dataclass(frozen=True)
+class RealClaudeWeb:
+    """``hub web`` whose ``claude`` is the CLI bundled in the SDK wheel, served by the fake API.
+
+    ``hub`` is made by ``hub init`` and registered (``hub_id``; ``hub_workdir_id`` starts a
+    session in it), ``repo`` is its sibling repo, ``temp_dir`` is the server's ``$TMPDIR`` and
+    ``home`` its ``HOME``, with no ``.claude.json``. ``cli_env`` is what the fixture adds to
+    ``hub web``'s environment (the fake API, ``HOME``, the linked ``claude`` on ``PATH``,
+    ``TMPDIR``), so a test can run the same CLI outside ``hub web``. ``play`` sets the fake
+    model's next turns.
+    """
+
+    web: RunningWeb
+    api: FakeAnthropic
+    hub: Path
+    repo: Path
+    temp_dir: Path
+    home: Path
+    cli_env: Mapping[str, str]
+    hub_id: str
+    hub_workdir_id: str
+    project: str = REAL_CLAUDE_PROJECT
+
+    def play(self, turns: Sequence[Turn]) -> None:
+        """The turns the fake model plays from the session's next request."""
+        self.api.script = Script(turns)
+
+    @contextmanager
+    def client(self) -> Iterator[httpx.Client]:
+        """A client signed in with the printed token, writing from the server's Origin."""
+        with httpx.Client(
+            base_url=self.web.url, timeout=DEFAULT_TIMEOUT_SECONDS, headers={"Origin": self.web.url}
+        ) as client:
+            exchanged = client.get(f"/?token={self.web.token}")
+            assert exchanged.status_code == 303, exchanged.text
+            yield client
+
+
+@pytest.fixture
+def real_claude_web(installed_hub: InstalledHub, tmp_path: Path) -> Iterator[RealClaudeWeb]:
+    """``hub web`` running the real ``claude`` against the fake API, on a temp hub and repo."""
+    with started_real_claude_web(installed_hub, tmp_path) as web:
+        yield web
+
+
+@contextmanager
+def started_real_claude_web(installed_hub: InstalledHub, tmp_path: Path) -> Iterator[RealClaudeWeb]:
+    """``hub web`` running the real ``claude`` against the fake API, on a temp hub and repo
+    under ``tmp_path``; a module-scoped fixture uses it to share one server between cases.
+
+    The hub's ``settings.local.json`` turns Claude Code's sandbox off (A3), so its permission
+    rules and ``add_dirs`` decide alike on a machine with ``bwrap`` (CI), where the sandbox
+    would approve Bash reads before ``add_dirs`` counts, and without it, where the sandbox
+    fails to start. Task 3's ``test_runs_bash_when_hub_settings_enable_sandbox`` covers it.
+    """
+    root = tmp_path / "work"
+    root.mkdir()
+    hub = root / "demo-hub"
+    init = [str(installed_hub.executable), "init", REAL_CLAUDE_PROJECT, *REAL_CLAUDE_HUB_FLAGS]
+    _run_or_fail([*init, "--dir", str(hub)], env=installed_hub.env)
+    (hub / ".claude" / "settings.local.json").write_text(
+        json.dumps({"sandbox": {"enabled": False}}), encoding="utf-8"
+    )
+    repo_dir = json.loads((hub / "hub.json").read_text(encoding="utf-8"))["repos"][0]["dir"]
+    repo = root / repo_dir
+    _git_repo_with_readme(repo)
+    temp_dir = tmp_path / "tmpdir"
+    home = tmp_path / "home"
+    bin_dir = tmp_path / "real-claude" / "bin"
+    for folder in (temp_dir, home, bin_dir):
+        folder.mkdir(parents=True)
+    (bin_dir / "claude").symlink_to(bundled_claude())
+    with FakeAnthropic(Script(())) as api:
+        extra = {
+            **real_claude_env(api.base_url, home),
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+            "TMPDIR": str(temp_dir),
+        }
+        with _web_process(installed_hub, tmp_path, extra, dropped=CLEARED_VARIABLES) as web:
+            headers = {"Origin": web.url, "Cookie": f"agent_hub_{web.port}={web.token}"}
+            registered = httpx.post(
+                f"{web.url}/api/v1/hubs", json={"path": str(hub)}, headers=headers
+            )
+            assert registered.status_code == 201, registered.text
+            listed = httpx.get(
+                f"{web.url}/api/v1/agent-sessions/workdirs",
+                params={"project": REAL_CLAUDE_PROJECT},
+                headers=headers,
+            )
+            assert listed.status_code == 200, listed.text
+            hub_workdir = next(i for i in listed.json()["items"] if i["kind"] == "hub")
+            yield RealClaudeWeb(
+                web=web,
+                api=api,
+                hub=hub,
+                repo=repo,
+                temp_dir=temp_dir,
+                home=home,
+                cli_env=extra,
+                hub_id=registered.json()["id"],
+                hub_workdir_id=hub_workdir["workdir_id"],
+            )
+
+
+def _git_repo_with_readme(repo: Path) -> None:
+    """A git repo at ``repo`` with a ``README.md`` and one commit."""
+    repo.mkdir()
+    (repo / "README.md").write_text("# demo-api\n\nhello\n", encoding="utf-8")
+    author = {
+        "GIT_AUTHOR_NAME": "Jane Doe",
+        "GIT_AUTHOR_EMAIL": "jane@example.com",
+        "GIT_COMMITTER_NAME": "Jane Doe",
+        "GIT_COMMITTER_EMAIL": "jane@example.com",
+    }
+    env = {**isolated_git_env(), **author}
+    for command in (["init", "-q", "-b", "main"], ["add", "README.md"], ["commit", "-qm", "init"]):
+        _run_or_fail(["git", "-C", str(repo), *command], env=env)

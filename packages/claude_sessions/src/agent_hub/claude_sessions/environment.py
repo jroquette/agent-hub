@@ -18,6 +18,9 @@ from typing import Final
 from agent_hub.core.scenarios.credentials import NO_CREDENTIALS, CredentialNames, hidden_environment
 
 WEB_URL_VARIABLE: Final = "AGENT_HUB_WEB_URL"
+# Set to "1" on every session hub web starts, after the extras, so no caller drops or forges it:
+# the hub's guard keeps its ask in auto mode there (ADR 0070).
+WEB_SESSION_VARIABLE: Final = "AGENT_HUB_WEB_SESSION"
 PASSED_EXTRAS: Final = frozenset({WEB_URL_VARIABLE})
 
 

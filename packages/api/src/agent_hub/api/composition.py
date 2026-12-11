@@ -36,6 +36,7 @@ import hashlib
 import ipaddress
 import os
 import shutil
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -619,6 +620,7 @@ def wire_agent_sessions(  # noqa: PLR0913 -- the use cases' ports, all injected
     session_title: Callable[[str, str], str | None] | None = None,
     repo_changes: RepoChangesReader | None = None,
     credentials: HubCredentials | None = None,
+    hub_files: HubFileReader | None = None,
 ) -> AgentSessionWiring:
     """``AgentSessionControl``, ``CloudSessions`` and ``AgentSessionLinks`` over ``driver``,
     ``launcher`` and ``store``; the children get ``AGENT_HUB_WEB_URL=url`` (never the token).
@@ -626,7 +628,9 @@ def wire_agent_sessions(  # noqa: PLR0913 -- the use cases' ports, all injected
     names a driven session after the title Claude Code gave it; ``repo_changes`` reads the
     session's repositories against their base branch (``hub_git``); ``credentials`` names what
     each project's hub declares, which no session keeps (AM-13), and holds the investigation
-    sessions of paused scenario runs (their restriction rebuilt on a reopen, E-13)."""
+    sessions of paused scenario runs (their restriction rebuilt on a reopen, E-13);
+    ``hub_files`` reads the hub's settings files, whose allow rules an unrestricted session
+    gets (ADR 0070; none when not given)."""
     restrictions = None if credentials is None else InvestigationRestrictions(credentials)
     control = AgentSessionControl(
         driver,
@@ -640,6 +644,8 @@ def wire_agent_sessions(  # noqa: PLR0913 -- the use cases' ports, all injected
         repo_changes=repo_changes,
         hidden_environment=None if credentials is None else credentials.names,
         restriction_of=None if restrictions is None else restrictions.restriction_of,
+        temp_dir=os.path.realpath(tempfile.gettempdir()),
+        hub_settings=None if hub_files is None else hub_files.read_skill_file,
     )
     cloud = CloudSessions(
         launcher=launcher,
@@ -1081,4 +1087,5 @@ def _agent_sessions(  # noqa: PLR0913 -- build_app's session options, passed on
         credentials=HubCredentials(
             registry=registry, reader=reader, running_version=settings.running_version
         ),
+        hub_files=reader,
     )

@@ -5468,6 +5468,7 @@ export interface components {
      *
      *     ``summary`` is the input summary (at most 4 KiB); ``input`` is the tool input only for an
      *     ``AskUserQuestion`` (its questions) or a plan approval (its plan), None for a tool.
+     *     ``reason`` is why the hook that asked did (at most 4 KiB), None when none did.
      */
     OpenPermission: {
       asked_at: components["schemas"]["ApiTimestamp"];
@@ -5476,6 +5477,8 @@ export interface components {
       input?: {
         [key: string]: components["schemas"]["pydantic__types__JsonValue"];
       } | null;
+      /** Reason */
+      reason?: string | null;
       /** Request Id */
       request_id: string;
       request_kind: components["schemas"]["RequestKind"];

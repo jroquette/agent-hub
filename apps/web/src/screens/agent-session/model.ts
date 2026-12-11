@@ -128,6 +128,8 @@ export interface PermissionView {
   deadlineAt: string | null;
   decision: PermissionDecisionView | null;
   redacted: boolean;
+  /** Why the hook that asked did; `[hub guard] …` marks a guard card (ADR 0070). */
+  reason: string | null;
 }
 
 export interface TodoView {
@@ -186,9 +188,25 @@ export type TranscriptEntry =
     }
   | { kind: "tool"; key: string; toolId: string }
   | { kind: "permission"; key: string; requestId: string }
-  | { kind: "notice"; key: string; seq: number; tone: NoticeTone; text: string }
+  | {
+      kind: "notice";
+      key: string;
+      seq: number;
+      tone: NoticeTone;
+      text: string;
+      /** On "Session started": what `hub web` passed to Claude, when anything (ADR 0070). */
+      workspace?: StartWorkspaceView;
+    }
   /** A message hub web itself sent the session (a `user.message` by `server`), not the owner. */
   | { kind: "hub"; key: string; seq: number; at: string; text: string };
+
+/** The init record's `workspace` (ADR 0070, A6.3): the extra folders and the hub's allow rules
+ * passed to the session, and why a settings file passed none. */
+export interface StartWorkspaceView {
+  folders: string[];
+  rules: string[];
+  problems: string[];
+}
 
 /** A task Claude started (a subagent, often in the background), from its `task` records. */
 export interface TaskView {
@@ -604,8 +622,15 @@ function push(state: TranscriptState, entry: TranscriptEntry): TranscriptState {
   return { ...state, entries: [...state.entries, entry] };
 }
 
-function notice(state: TranscriptState, seq: number, text: string, tone: NoticeTone = "info") {
-  return push(state, { kind: "notice", key: `n-${String(seq)}`, seq, tone, text });
+function notice(
+  state: TranscriptState,
+  seq: number,
+  text: string,
+  tone: NoticeTone = "info",
+  workspace?: StartWorkspaceView,
+) {
+  const key = `n-${String(seq)}`;
+  return push(state, { kind: "notice", key, seq, tone, text, ...(workspace && { workspace }) });
 }
 
 /** The last open bubble of `block`, as an index into entries, or -1. */
@@ -743,6 +768,7 @@ function applyPermissionRequest(state: TranscriptState, record: LogRecord): Tran
     deadlineAt: known?.deadlineAt ?? null,
     decision: known?.decision ?? null,
     redacted: isRedacted(summary),
+    reason: str(body, "reason"),
   });
 }
 
@@ -1079,6 +1105,21 @@ function commandsOf(body: JsonObject): string[] {
   return [...names];
 }
 
+/** The init record's `workspace`, its strings only; undefined when it is missing (an older
+ * session) or empty (a restricted one), so the start line reads as before. */
+function startWorkspaceOf(body: JsonObject): StartWorkspaceView | undefined {
+  const workspace = obj(body.workspace);
+  if (!workspace) return undefined;
+  const strings = (key: string) =>
+    arr(workspace[key]).filter((item): item is string => typeof item === "string");
+  const view = {
+    folders: strings("add_dirs"),
+    rules: strings("allow_rules"),
+    problems: strings("problems"),
+  };
+  return view.folders.length + view.rules.length + view.problems.length > 0 ? view : undefined;
+}
+
 /** How many screenshot markers a user message's record carries. */
 function screenshotsOf(body: JsonObject): number {
   return asArray(body.attachments).filter((item) => asObject(item)?.kind === "screenshot").length;
@@ -1174,6 +1215,8 @@ function applyRecord(state: TranscriptState, record: LogRecord): TranscriptState
         { ...s, model: model ?? s.model, slashCommands: commandsOf(body), processAt: record.at },
         record.seq,
         model ? `Session started (model ${model})` : "Session started",
+        "info",
+        startWorkspaceOf(body),
       );
     }
     case "settings":
@@ -1272,6 +1315,7 @@ export function applySnapshot(state: TranscriptState, session: AgentSession): Tr
     deadlineAt: open.deadline_at,
     decision: known?.decision ?? null,
     redacted: false,
+    reason: open.reason ?? null,
   });
 }
 

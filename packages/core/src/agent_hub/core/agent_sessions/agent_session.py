@@ -80,6 +80,7 @@ class OpenPermission(ViewModel):
 
     ``summary`` is the input summary (at most 4 KiB); ``input`` is the tool input only for an
     ``AskUserQuestion`` (its questions) or a plan approval (its plan), None for a tool.
+    ``reason`` is why the hook that asked did (at most 4 KiB), None when none did.
     """
 
     request_id: str
@@ -88,6 +89,7 @@ class OpenPermission(ViewModel):
     summary: str
     input: dict[str, JsonValue] | None = None
     suggestions: tuple[PermissionSuggestion, ...] = ()
+    reason: str | None = None
     asked_at: ApiTimestamp
     deadline_at: ApiTimestamp
 

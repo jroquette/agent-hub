@@ -87,6 +87,11 @@ class WorkdirListing(BaseModel):
             items=tuple(entry.workdir for entry in self.entries), warnings=self.warnings
         )
 
+    def workspace_paths(self) -> tuple[str, ...]:
+        """The real paths of the hub and the repos kept, in order (ADR 0070: a session's
+        workspace folders; a worktree is inside its repo)."""
+        return tuple(entry.path for entry in self.entries if entry.workdir.kind != "worktree")
+
     def resolve(self, workdir_id: str) -> ResolvedWorkdir:
         """The listed workdir with this id; ``InvalidWorkdirError`` for anything else."""
         for entry in self.entries:

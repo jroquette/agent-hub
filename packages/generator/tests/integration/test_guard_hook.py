@@ -4734,6 +4734,107 @@ def test_keeps_deny_when_session_in_auto_mode(
     )
 
 
+# AGH-905 (ADR 0070): a session hub web drives carries AGENT_HUB_WEB_SESSION=1. There the owner
+# answers a guard ask on a card, so in auto the guard keeps the ask instead of denying it.
+WEB_SESSION_VARIABLE = "AGENT_HUB_WEB_SESSION"
+SED_TEST_COMMAND = "sed -i 's/a/b/' tests/unit/test_x.py"
+
+
+def test_asks_in_auto_mode_when_hub_web_session(
+    workspace: Path,
+    *,
+    hook_python: str,
+    run_hook_file: Callable[..., subprocess.CompletedProcess[bytes]],
+    event_server: Any,
+    sensor_env: dict[str, str],
+) -> None:
+    hub = workspace / "demo-hub"
+    event = guard_event("Bash", {"command": SED_TEST_COMMAND}, hub)
+    event["permission_mode"] = "auto"
+
+    completed, _ = run_guard_file(
+        run_hook_file, hook_python, hub, event=event, env=sensor_env | {WEB_SESSION_VARIABLE: "1"}
+    )
+
+    assert (completed.returncode, completed.stderr) == (0, b"")
+    output = json.loads(completed.stdout)["hookSpecificOutput"]
+    assert (output["permissionDecision"], output["permissionDecisionReason"]) == (
+        "ask",
+        SED_TEST_REASON,
+    )
+    [body] = event_server.bodies()
+    decision = HookEnvelope.model_validate(body).decision
+    assert decision is not None
+    assert (decision.kind, decision.rule) == ("ask", "test_bash_edit")
+
+
+# Only the exact value 1 marks a hub web session: anything else keeps the terminal's deny in auto.
+@pytest.mark.parametrize("marker", ["0", "", None])
+def test_denies_in_auto_mode_when_marker_not_one(
+    marker: str | None,
+    workspace: Path,
+    *,
+    hook_python: str,
+    run_hook_file: Callable[..., subprocess.CompletedProcess[bytes]],
+    server_down_env: dict[str, str],
+) -> None:
+    hub = workspace / "demo-hub"
+    event = guard_event("Bash", {"command": SED_TEST_COMMAND}, hub)
+    event["permission_mode"] = "auto"
+    env = server_down_env if marker is None else server_down_env | {WEB_SESSION_VARIABLE: marker}
+
+    completed, _ = run_guard_file(run_hook_file, hook_python, hub, event=event, env=env)
+
+    output = json.loads(completed.stdout)["hookSpecificOutput"]
+    assert (output["permissionDecision"], output["permissionDecisionReason"]) == (
+        "deny",
+        SED_TEST_REASON + AUTO_MODE_SUFFIX,
+    )
+
+
+# The marker turns a deny-in-auto back into an ask, never a deny into anything else.
+@pytest.mark.parametrize("mode", ["auto", "default"])
+@pytest.mark.parametrize(
+    ("command", "reason_start"),
+    [
+        ("cat .env", "[hub guard] reading secret file .env is not allowed"),
+        ("git push origin main", DENIED_PUSH),
+        ("git push --force origin me/dem-1-x", "[hub guard] force-push is not allowed"),
+        (
+            "git commit -m 'x\n\nCo-Authored-By: Claude <noreply@anthropic.com>'",
+            "[hub guard] commits carry no AI attribution",
+        ),
+    ],
+)
+def test_keeps_deny_in_auto_mode_when_hub_web_session(
+    command: str,
+    reason_start: str,
+    mode: str,
+    *,
+    workspace: Path,
+    hook_python: str,
+    run_hook_file: Callable[..., subprocess.CompletedProcess[bytes]],
+    server_down_env: dict[str, str],
+) -> None:
+    hub = workspace / "demo-hub"
+    event = guard_event("Bash", {"command": command}, hub)
+    event["permission_mode"] = mode
+
+    completed, _ = run_guard_file(
+        run_hook_file,
+        hook_python,
+        hub,
+        event=event,
+        env=server_down_env | {WEB_SESSION_VARIABLE: "1"},
+    )
+
+    output = json.loads(completed.stdout)["hookSpecificOutput"]
+    reason = output["permissionDecisionReason"]
+    assert output["permissionDecision"] == "deny"
+    assert reason.startswith(reason_start)
+    assert AUTO_MODE_SUFFIX not in reason
+
+
 @pytest.mark.serial
 @pytest.mark.parametrize("server", ["slow", "down"])
 def test_keeps_guard_output_when_server_slow_or_down(

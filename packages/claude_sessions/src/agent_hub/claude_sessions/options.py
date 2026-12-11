@@ -18,7 +18,10 @@ A ``read_only`` session (ADR 0046) gets only ``READ_ONLY_TOOLS``: they are its w
 (``tools``) and allowed outright (``allowed_tools``); every tool that writes, runs a command or
 reaches the network is removed as well (``disallowed_tools``) and no MCP server loads
 (``strict_mcp_config`` with none given). The setting sources stay, so the project's guard hooks
-still run; ``PermissionBridge`` denies any other request such a session still makes.
+still run; ``PermissionBridge`` denies any other request such a session still makes. Any other
+session's ``allowed_tools`` are the hub's own allow rules control passed
+(``StartSpec.allowed_rules``, ADR 0070). No session gets sandbox settings or a mode that skips
+the permission checks: the hub's settings decide (E4).
 """
 
 import json
@@ -38,7 +41,11 @@ from claude_agent_sdk import (
 )
 from claude_agent_sdk.types import SystemPromptPreset
 
-from agent_hub.claude_sessions.environment import child_environment, masked_names
+from agent_hub.claude_sessions.environment import (
+    WEB_SESSION_VARIABLE,
+    child_environment,
+    masked_names,
+)
 from agent_hub.core.agent_sessions.driver import READ_ONLY_TOOLS, StartSpec
 from agent_hub.core.scenarios.investigation import INVESTIGATION_TOOLS, ToolPolicy, tool_verdict
 
@@ -126,11 +133,12 @@ def sdk_options(
     """The SDK options of a session started with ``spec``."""
     env = child_environment(environ, spec.environment_extra, hidden=spec.hidden_environment)
     env.update(dict.fromkeys(masked_names((environ, os.environ), spec.hidden_environment), ""))
+    env[WEB_SESSION_VARIABLE] = "1"
     policy = spec.tool_policy
     read_only = spec.tool_access == "read_only"
     return ClaudeAgentOptions(
         tools=_tools(policy, read_only=read_only),
-        allowed_tools=list(READ_ONLY_TOOLS) if read_only else [],
+        allowed_tools=list(READ_ONLY_TOOLS) if read_only else list(spec.allowed_rules),
         disallowed_tools=list(WRITE_TOOLS) if read_only else [],
         strict_mcp_config=read_only,
         add_dirs=list(spec.add_dirs),

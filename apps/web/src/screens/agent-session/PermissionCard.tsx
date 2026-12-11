@@ -24,6 +24,14 @@ import { goSequencePending } from "../../shell/goSequence";
 import { fmtDateTime } from "../../lib/format";
 import { StoredCopyLabel } from "./SessionStatus";
 import {
+  GuardDiffs,
+  GuardTruncated,
+  PermissionReason,
+  guardCommand,
+  guardDiffs,
+  isGuardAsk,
+} from "./GuardPermission";
+import {
   modeLabel,
   ruleLabel,
   asArray,
@@ -176,6 +184,7 @@ const HEADING: Record<PermissionView["requestKind"], (tool: string) => string> =
 function headIcon(request: PermissionView): IconName {
   if (request.requestKind === "plan_approval") return "clipboard-list";
   if (request.requestKind === "ask_user_question") return "list-checks";
+  if (isGuardAsk(request)) return "shield-alert";
   return request.tool === "Bash" ? "terminal" : "hand";
 }
 
@@ -359,7 +368,12 @@ export function PermissionCard({ request, onAnswer, autoFocus }: PermissionCardP
     request.requestKind === "plan_approval" && typeof request.input?.plan === "string"
       ? request.input.plan
       : null;
-  const always = request.suggestions.filter((s) => s.destination === ALWAYS_DESTINATION);
+  // A guard card offers Allow once and Deny only, whatever came along (ADR 0070).
+  const guard = isGuardAsk(request);
+  const always = guard
+    ? []
+    : request.suggestions.filter((s) => s.destination === ALWAYS_DESTINATION);
+  const diffs = guard ? guardDiffs(request) : null;
   // What Claude says the call is for (Bash's `description`), shown above the raw command.
   const purpose =
     request.requestKind === "tool" && typeof request.input?.description === "string"
@@ -404,7 +418,9 @@ export function PermissionCard({ request, onAnswer, autoFocus }: PermissionCardP
         )}
       </header>
 
-      {request.requestKind === "tool" && (
+      <PermissionReason request={request} />
+      {diffs && <GuardDiffs diffs={diffs} />}
+      {request.requestKind === "tool" && !diffs && (
         <pre
           className="as-pre as-perm-command"
           data-tool={request.tool}
@@ -413,9 +429,13 @@ export function PermissionCard({ request, onAnswer, autoFocus }: PermissionCardP
           aria-label="What it will run"
         >
           {/* A Bash call's command reads as shell; another tool's summary stays plain. */}
-          <HighlightedCode text={request.summary} lang={request.tool === "Bash" ? "bash" : ""} />
+          <HighlightedCode
+            text={guardCommand(request) ?? request.summary}
+            lang={request.tool === "Bash" ? "bash" : ""}
+          />
         </pre>
       )}
+      <GuardTruncated request={request} />
       {plan !== null && <Markdown source={plan} className="as-plan" />}
       {request.requestKind === "ask_user_question" && questions.length === 0 && (
         <p>{request.summary}</p>

@@ -360,7 +360,7 @@
     "plugin/hub-workflow/hooks/guard.py": {
       "executable": true,
       "ownership": "managed",
-      "sha256": "334f040ee664429ff31d5772848727db56d08add5ac59eb2bd539e06c7e4daa9"
+      "sha256": "cc6b2052aa35d361990e3dec22f9aef68876fa5eb387ab48d6bc74dc15d54238"
     },
     "plugin/hub-workflow/hooks/hooks.json": {
       "executable": false,

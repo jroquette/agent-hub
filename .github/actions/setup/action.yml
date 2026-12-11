@@ -1,7 +1,7 @@
 # The toolchain one CI job needs, so every job sets it up the same way (ci.yml). Python and the
 # workspace by default; each job turns on only the extras its make targets read.
 name: setup
-description: uv, Python 3.14 and the workspace from uv.lock; optionally Python 3.9, Node and Chromium
+description: uv, Python 3.14 and the workspace from uv.lock; optionally Python 3.9, Node, Chromium and the claude sandbox
 
 inputs:
   python:
@@ -15,6 +15,9 @@ inputs:
     default: "false"
   chromium:
     description: install Chromium for Playwright (needs node)
+    default: "false"
+  sandbox:
+    description: install bubblewrap and socat, which the claude CLI's sandbox needs on Linux
     default: "false"
 
 runs:
@@ -71,3 +74,24 @@ runs:
       name: Install Chromium for Playwright
       shell: bash
       run: npx --prefix apps/web playwright install --with-deps chromium
+    # The claude CLI's sandbox (bwrap, socat) for the real-CLI tests; without them the CLI runs
+    # commands unsandboxed, so packages/claude_sessions/tests/integration/test_real_claude.py fails.
+    # Ubuntu 24.04's AppArmor may stop the user namespaces bwrap needs: lift its two sysctls, and
+    # unload Ubuntu's bwrap-userns-restrict profile if present (it denies every capability inside
+    # bwrap). The CLI's helper (apply-seccomp) opens a second user namespace inside bwrap and writes
+    # /proc/self/setgroups there, so the probe does the same and fails the setup when it cannot.
+    - if: inputs.sandbox == 'true'
+      name: Install the claude CLI's sandbox
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y bubblewrap socat
+        for knob in apparmor_restrict_unprivileged_userns apparmor_restrict_unprivileged_unconfined; do
+          if [ -e "/proc/sys/kernel/$knob" ]; then
+            sudo sysctl -w "kernel.$knob=0"
+          fi
+        done
+        if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then
+          sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict || true
+        fi
+        bwrap --ro-bind / / --unshare-all --dev /dev --proc /proc unshare --user --map-root-user true
