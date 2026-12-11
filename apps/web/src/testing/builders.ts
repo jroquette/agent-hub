@@ -83,6 +83,11 @@ export function at(seconds: number): string {
   return new Date(Date.parse(T0) + seconds * 1000).toISOString();
 }
 
+/** The UTC date `days` before the real today, as `YYYY-MM-DD`: for dates the screens age against now. */
+export function daysAgo(days: number): string {
+  return new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+}
+
 /** A deterministic UUIDv7-shaped id: `01923f1e-0000-7000-8000-<n in 12 hex>`. */
 export function anId(n: number, prefix = "01923f1e"): string {
   return `${prefix}-0000-7000-8000-${n.toString(16).padStart(12, "0")}`;
@@ -615,7 +620,7 @@ export function aProjectDetail(
 
 export function aProjectNow(overrides: Partial<Schemas["ProjectNow"]> = {}): Schemas["ProjectNow"] {
   return {
-    focus: [{ text: "Control plane MVP", last_verified: "2026-10-11", provenance: "human" }],
+    focus: [{ text: "Control plane MVP", last_verified: daysAgo(3), provenance: "human" }],
     next: [{ text: "Phase 2 gate" }],
     problem: null,
     project: "agent-hub",
