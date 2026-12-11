@@ -1,12 +1,16 @@
 """What ``hub web`` runs around the agent-session use case for as long as it serves (P9, P12).
 
-``SessionRuntime`` is the app's lifecycle for the sessions: at start it ends the rows a crash
-left unfinished (``ended``/``server_stopped``) and starts the sweep task, which applies time
-every ``SWEEP_SECONDS`` (permission deadlines, idle timeouts) and purges the sessions past their
-retention at start and then every ``PURGE_SECONDS``. ``begin_exit`` is the server's signal hook
-(``server.serve_on``): called from the signal handler, before uvicorn's graceful wait, it starts
-``shutdown`` on the loop, so the live sessions end and their streams close at once. ``stop`` (the
-lifespan's exit) starts it if no signal did, and waits for it: no ``claude`` is left behind.
+``SessionRuntime`` is the app's lifecycle for the sessions: at start it reads the sessions to
+reopen (busy or waiting when hub web went down, ADR 0071), ends the rows a crash left unfinished
+(``ended``/``server_stopped``), starts the sweep task, which applies time every
+``SWEEP_SECONDS`` (permission deadlines, idle timeouts) and purges the sessions past their
+retention at start and then every ``PURGE_SECONDS``, and reopens the sessions it read in the
+background, so the server's start does not wait for them; a failed read or reopen is logged and
+the server goes on. ``begin_exit`` is the server's signal hook (``server.serve_on``): called
+from the signal handler, before uvicorn's graceful wait, it starts ``shutdown`` on the loop, so
+the live sessions end and their streams close at once; a reopen still running is cancelled and
+waited for first. ``stop`` (the lifespan's exit) starts it if no signal did, and waits for it:
+no ``claude`` is left behind.
 
 ``UnavailableSessionDriver`` and ``UnavailableCloudLauncher`` stand in for the Claude adapters
 when the ``sessions`` extra is not installed (P2): the capabilities say why, and starting a
@@ -25,12 +29,12 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Final, Protocol
 
-from agent_hub.core.agent_sessions.agent_session import EndReason
+from agent_hub.core.agent_sessions.agent_session import AgentSession, EndReason
 from agent_hub.core.agent_sessions.cloud import CloudReply
 from agent_hub.core.agent_sessions.driver import (
     DriverAnswer,
@@ -49,6 +53,7 @@ from agent_hub.core.agent_sessions.errors import (
     HubRegistryUnreadableError,
     SessionsUnavailableError,
 )
+from agent_hub.core.agent_sessions.reopen import ReopenCandidate
 from agent_hub.core.hub_config.effective_environments import (
     EffectiveEnvironments,
     declared_env_files,
@@ -171,6 +176,16 @@ class SweptSessions(Protocol):
         """End every live session ``server_stopped``."""
         ...
 
+    async def reopen_candidates(self) -> tuple[ReopenCandidate, ...]:
+        """The sessions to reopen after a restart; read before ``end_unfinished``."""
+        ...
+
+    async def reopen_after_restart(
+        self, candidates: Sequence[ReopenCandidate]
+    ) -> tuple[AgentSession, ...]:
+        """Reopen ``candidates``; the sessions live now."""
+        ...
+
 
 class UnfinishedSessions(Protocol):
     """The store's half of a restart: rows a crash left live."""
@@ -202,12 +217,20 @@ class SessionRuntime:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._sweeper: asyncio.Task[None] | None = None
         self._shutdown: asyncio.Task[None] | None = None
+        self._reopener: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
-        """End what a crash left unfinished, then start sweeping."""
+        """Read the sessions to reopen, end what a crash left unfinished, start sweeping, and
+        reopen them in the background."""
         self._loop = asyncio.get_running_loop()
+        try:
+            candidates = await self._control.reopen_candidates()
+        except Exception:  # noqa: BLE001 -- a failed read never stops the server
+            _log.warning("agent sessions to reopen could not be read", exc_info=True)
+            candidates = ()
         await asyncio.to_thread(self._store.end_unfinished, self._clock(), EndReason.SERVER_STOPPED)
         self._sweeper = asyncio.create_task(self._sweep_forever())
+        self._reopener = asyncio.create_task(self._reopen(candidates))
 
     def begin_exit(self) -> None:
         """Start the shutdown on the loop; safe from a signal handler or another thread."""
@@ -228,7 +251,22 @@ class SessionRuntime:
             return
         if self._sweeper is not None:
             self._sweeper.cancel()
-        self._shutdown = asyncio.get_running_loop().create_task(self._control.shutdown())
+        if self._reopener is not None:
+            self._reopener.cancel()
+        self._shutdown = asyncio.get_running_loop().create_task(self._shut_down())
+
+    async def _shut_down(self) -> None:
+        """End the live sessions once a reopen still running has stopped: none it was
+        reopening is left behind."""
+        if self._reopener is not None:
+            await asyncio.wait((self._reopener,))
+        await self._control.shutdown()
+
+    async def _reopen(self, candidates: Sequence[ReopenCandidate]) -> None:
+        try:
+            await self._control.reopen_after_restart(candidates)
+        except Exception:  # noqa: BLE001 -- a failed reopen never stops the server
+            _log.warning("agent sessions could not be reopened", exc_info=True)
 
     async def _sweep_forever(self) -> None:
         purged_at: float | None = None

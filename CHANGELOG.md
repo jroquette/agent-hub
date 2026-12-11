@@ -13,6 +13,10 @@ Entries before 0.11.0 were written afterwards from the merged PR titles.
 
 ### Changed
 
+- Sessions survive a `hub web` restart (AGH-907, ADR 0071): a local session that was busy or waiting for you when
+  `hub web` stopped or crashed reopens on its own at the next start, with a message from `hub web` that says what was
+  lost; an idle one stays ended, as before. Without `--token-file`, `hub web` now says at start that open tabs need
+  the new address.
 - The workflow skills ask the owner's decisions through `AskUserQuestion` (a card in `hub web`, a picker in a
   terminal) instead of chat text (AGH-908), so a session that waits on the owner shows a card and stays open. A hub
   gets them when it bumps `platform.version` and runs `hub sync`.

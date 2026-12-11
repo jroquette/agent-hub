@@ -1,1 +1,0 @@
-import{Nn as e,Un as t,zt as n}from"./components-O0FsE2K-.js";import{i as r}from"./index-FFfiGwiZ.js";import{N as i}from"./vendor-Bo5VUGtw.js";var a=i();function o(){let{state:i,asOf:o}=r(),{tz:s}=t();return i===`offline`?(0,a.jsx)(n,{stale:!0,time:e(o,s)}):null}export{o as t};

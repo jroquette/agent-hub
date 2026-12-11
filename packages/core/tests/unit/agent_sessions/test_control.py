@@ -1344,7 +1344,7 @@ type RequestEnd = tuple[str, Callable[[Rig, str], Awaitable[None]], str]
         (SPAWN, _close, "closed"),
         (SPAWN, _interrupt, "closed"),
         (SPAWN, _cancel, "closed"),  # the CLI cancelled it (``PermissionClosed``)
-        (SPAWN, _shut_down, "closed"),
+        (SPAWN, _shut_down, "server"),  # hub web stopped with it open (ADR 0071)
     ],
     ids=["answer", "timeout", "subagent-timeout", "close", "interrupt", "cli-closed", "shutdown"],
 )

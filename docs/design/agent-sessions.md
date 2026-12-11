@@ -36,6 +36,8 @@ them; the routes and frames are in [API.md](../API.md#agent-sessions), the produ
   argv only, 60 s and 64 KiB. Starting a cloud session is link-out guidance (`claude --cloud` needs a terminal).
 - `AgentSessionStore` (`store.py`), implemented by `SqliteAgentSessionStore`: tables `agent_sessions` and
   `agent_session_records` (migration 0004), primary key `(agent_session_id, seq)`; the store deletes records itself.
+  `list` filters by one `status` or by several `statuses` (any of them; none when empty), which the reopen at start
+  uses to read the rows a crash left unfinished.
 
 ### The log
 
@@ -78,7 +80,35 @@ is refused (`terminal`, or `log-full` naming Resume); a command while an interru
   never idles out, and its clock starts again when it becomes `idle`.
   The API's `SessionRuntime` sweeps every 0.5 s (no purge) and hourly (with purge), and on exit calls `shutdown()`:
   each session in parallel is interrupted, closed, its process group killed if needed, stored `ended` /
-  `server_stopped`, all within 5 s. At start, rows a crash left open become `ended` / `server_stopped`.
+  `server_stopped`, all within 5 s. Its `close` record says what the session was doing (`before`: `waiting` on a
+  request, `busy` in a turn or task, `idle`), and each request still open is denied `by: server` with the message
+  "hub web went down". At start, rows a crash left open become `ended` / `server_stopped`.
+- Reopen after a restart ([ADR 0071](../adr/0071-sessions-reopen-after-hub-web-restart.md), `reopen.py`). Before
+  `end_unfinished`, `SessionRuntime.start` calls `reopen_candidates()`: the local rows a crash left unfinished, and
+  the `ended` / `server_stopped` local rows whose last record is the stop's `close`, among the newest 1000 ended local
+  rows of any end reason (`list` has no end-reason filter; an older stopped row stays ended). A stopped row is read in
+  full only when the last `REOPEN_KINDS` record of its last 20 records is a `close` saying `waiting` or `busy`. Each
+  log is read for the kinds that matter only (`REOPEN_KINDS`). A session is `waiting` when its `close` says so, or
+  after a crash when a request has no decision or the row is `waiting_permission`; `busy` when its `close` says so, or after a crash when the row
+  is `running` or a `task` has no end. A crash's requests with no decision are denied `by: server`, and each crash
+  candidate gets a `close` (`server_stopped`, `before` its kind, dated at its log's last record) before
+  `end_unfinished`, so a stop or kill before its reopen runs leaves it a candidate at the next start. Once the server
+  serves, `reopen_after_restart` runs in the background: waiting sessions first, then busy ones, latest first, at
+  most `--sessions-max`, each reopened in place (`--resume`) on one `user.message` `by: server`:
+  - busy: "hub web went down at HH:MM; the running command `<x>` was lost; carry on from there", `<x>` the last
+    `tool.call` with no result (a Bash command, else the tool's name) or `none`, on one line and cut to 200
+    characters ending in `…` (`MAX_WENT_DOWN_DETAIL_CHARS`, the request's too);
+  - waiting: "hub web went down at HH:MM; you were waiting for the owner on `<request>`; ask it again". The agent's
+    new request is a new card; the old one stays denied.
+
+  `HH:MM` is the stop's `close` time, or the log's last record after a crash, in local time. A session that cannot
+  reopen stays ended with an `error` record "hub web could not reopen this session: `<why>`" (over the limit, Claude
+  no longer has its conversation, its start failed, its log could not be read, its open requests could not be
+  closed). Once only: the reopen message or error comes after the stop's records, so a second restart does not send
+  it again; after a crash only the records after the last such message or error count, so a session that worked on
+  after a reopen and crashed again reopens again, while one with only server records after it does not (any record
+  not `by: server`, of any kind, is progress: one page of every kind is read after that message or error). A failed
+  read or reopen is logged and the server goes on; a stop during the reopen waits for it, then ends what it reopened.
 - Workdirs: the registered hub, its repos (`hub.json` `repos[].dir`, siblings of the hub) and their
   `.claude/worktrees/*`, directories only, no link followed, at most 200 worktrees per repo; `workdir_id` is the first
   16 hex of SHA-256 over `kind\0realpath`, resolved only by lookup in a fresh listing.
@@ -222,6 +252,10 @@ The chat at `/agent-sessions/:id` (`apps/web/src/screens/agent-session/`) is a f
   ([ADR 0036](../adr/0036-live-playground-and-auto-mode.md)); its row and tile in Sessions carry a "Resume" link to
   this chat. Fork… in the header opens New session on its folder, mode and model, and starts a new conversation from
   it (`resume_session_id` with `fork`), keeping this one unchanged. Neither shows for a cloud or `log_full` session.
+- **From hub web.** The message `hub web` sends a session it reopened after a restart (a `user.message`
+  `by: server`, ADR 0071) shows as an info notice with a server icon, "From hub web: <text>", never as the owner's
+  bubble nor as the echo of a send; like a message, it starts a turn. A request a stop left open reads
+  "Denied: hub web went down".
 - **`/` menu.** `/` at the start of the composer lists the `init` record's slash commands and skills (at most 200,
   strings of at most 100 characters, de-duplicated; else "No commands"); typing filters, arrows move, Enter or Tab
   inserts, Esc closes, and Enter never sends while it is open. A polite live region announces its match count
@@ -1020,8 +1054,11 @@ the menus are the web app's. AC-681.9 and AC-681.10 are for the owner to confirm
 - Stored text is redacted; the live view is not; no log line, problem detail or metric holds conversation text.
 - Every request and decision is a record; an unanswered request is a deny, never an allow. A live session ends each
   request with exactly one `permission.decision` (the owner's answer, the deadline, an interrupt, the session's end
-  or the CLI cancelling it); a later answer is refused (`answered`) and never reaches another request.
-- No `claude` survives `hub web`; session control is off in the container (`AGENT_HUB_IN_CONTAINER=1`).
+  or the CLI cancelling it), `by: server` when `hub web` went down with it open; a later answer is refused
+  (`answered`) and never reaches another request, so a reopened session's new request is a new card.
+- No `claude` survives `hub web`; session control is off in the container (`AGENT_HUB_IN_CONTAINER=1`). A session busy
+  or waiting when `hub web` went down reopens at the next start, at most once per stop and never past
+  `--sessions-max`; an idle one stays ended (ADR 0071).
 - The token is never on a command line: `--open` hands the browser a mode-0600 `file://` page that redirects to the
   token URL, removed when `hub web` stops.
 - A workdir is listed only when its real path is owned by the current user and not group- or world-writable; the hub
@@ -1040,6 +1077,8 @@ the menus are the web app's. AC-681.9 and AC-681.10 are for the owner to confirm
   lowlight, rendered without an HTML path.
 - [ADR 0046](../adr/0046-read-only-discovery-sessions.md) (proposed): the `read_only` tool profile of a discovery
   session.
+- [ADR 0071](../adr/0071-sessions-reopen-after-hub-web-restart.md) (proposed): sessions busy or waiting when `hub web`
+  went down reopen on their own at the next start; partially supersedes ADR 0031's lifecycle line.
 - [ADR 0019](../adr/0019-metadata-only-events-and-redaction.md): the redaction rule set the stored copy uses.
 - [ADR 0024](../adr/0024-learning-actions-from-the-app.md): off in the container, as hubs are read-only there.
 
