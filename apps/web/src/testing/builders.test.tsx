@@ -164,6 +164,14 @@ describe("builders", () => {
   it("writes UTC timestamps relative to T0", () => {
     expect(at(90)).toBe("2026-10-11T14:01:30.000Z");
   });
+
+  it("dates the focus card a few days before today, so it never turns stale", () => {
+    const verified = aProjectNow().focus[0]?.last_verified;
+    expect(verified).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    const days = (Date.now() - Date.parse(`${verified ?? ""}T00:00:00Z`)) / 86_400_000;
+    expect(days).toBeGreaterThan(0);
+    expect(days).toBeLessThan(10);
+  });
 });
 
 describe("skills builders", () => {
