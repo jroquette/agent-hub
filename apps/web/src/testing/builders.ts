@@ -75,7 +75,7 @@ export type ItemVersionContent = Schemas["ItemVersionContent"];
 export type UsageRow = Schemas["UsageRow"];
 export type UsageReport = Schemas["UsageReport"];
 
-/** The synthetic clock every builder uses. */
+/** The synthetic clock the builders use, except for dates a screen ages against today (`isoDateDaysAgo`). */
 export const T0 = "2026-10-11T14:00:00.000Z";
 
 /** A time `seconds` after T0, as the API writes it. */
@@ -84,7 +84,7 @@ export function at(seconds: number): string {
 }
 
 /** The UTC date `days` before the real today, as `YYYY-MM-DD`: for dates the screens age against now. */
-export function daysAgo(days: number): string {
+function isoDateDaysAgo(days: number): string {
   return new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
 }
 
@@ -620,7 +620,7 @@ export function aProjectDetail(
 
 export function aProjectNow(overrides: Partial<Schemas["ProjectNow"]> = {}): Schemas["ProjectNow"] {
   return {
-    focus: [{ text: "Control plane MVP", last_verified: daysAgo(3), provenance: "human" }],
+    focus: [{ text: "Control plane MVP", last_verified: isoDateDaysAgo(3), provenance: "human" }],
     next: [{ text: "Phase 2 gate" }],
     problem: null,
     project: "agent-hub",
